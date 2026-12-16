@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">七七</string>
+    <string name="accessibility_summary">允许七七查看屏幕内容并执行点击、滑动、输入</string>
+    <string name="accessibility_description">开启后，七七可以在你发起任务时读取当前屏幕的界面元素，并执行点击、滑动、输入等操作。屏幕内容可能会发送给你配置的 AI 模型用于理解界面。你可以随时在系统设置中关闭此权限。</string>
+</resources>

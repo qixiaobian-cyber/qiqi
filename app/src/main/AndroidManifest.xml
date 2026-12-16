@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 事件触发器监听开机完成；系统广播没有运行时授权，只能声明 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+
+    <!--
+        悬浮窗审批：模型操控其他 App 时，如果确认卡片开在七七自己的 Activity 里，
+        一弹出就会把七七切到前台，用户得手动切回去，任务被打断。
+        用悬浮窗画在当前 App 之上，任务才能连续跑完。
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- 病娇模式：读取今日各 App 使用时长。只能引导用户在系统设置里授权 -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
+        后台运行诊断页要让用户能在系统里把三项都打开：
+        精确闹钟与电池优化白名单没有运行时弹窗，只能带着包名跳系统页。
+    -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!--
+        Android 11+ 的包可见性限制：不声明 queries 时，queryIntentActivities 只能
+        看到极少数应用（实测只有 10 个），list_apps 与 launch_app 会大面积失败。
+        QUERY_ALL_PACKAGES 是官方为此场景提供的权限，不需要运行时申请。
+        风险：能枚举全部已装应用。这是 agent 类应用的必需能力，不做则功能不可用。
+    -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.QiQi">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.QiQi">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- OAuth 回调：浏览器授权后重定向到 qiqi://mcp/callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="qiqi" android:host="mcp" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name="com.qiqi.agent.device.QiQiAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- 导出技能包与工作区后分享，需要把文件暴露成 content:// -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- 任务在后台跑时保活，避免被系统回收导致任务中断 -->
+        <service
+            android:name="com.qiqi.agent.ui.AgentForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="agent_task" />
+        </service>
+
+        <!--
+            IM 接入需要常驻：Telegram 长轮询要一直挂着连接，QQ 必须保持 WebSocket
+            在线才能收到事件。与 Agent 任务同用 specialUse 类型。
+        -->
+        <service
+            android:name="com.qiqi.agent.im.ImService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="im_gateway" />
+        </service>
+
+        <!-- 「生命」：主动消息的计时器，需要常驻才能按分钟级随机间隔触发 -->
+        <service
+            android:name="com.qiqi.agent.life.LifeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="life" />
+        </service>
+
+        <!-- 「桌宠」：悬浮球要长期待在其他应用上面，同样需要前台服务 -->
+        <service
+            android:name="com.qiqi.agent.life.PetService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="pet" />
+        </service>
+
+        <!--
+            事件触发器。只收能静态注册的那几个广播（开机、插拔电源、低电量），
+            其余事件在 Android 8+ 必须动态注册，这里不碰。
+        -->
+        <receiver
+            android:name="com.qiqi.agent.task.TaskEventReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+                <action android:name="android.intent.action.BATTERY_LOW" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

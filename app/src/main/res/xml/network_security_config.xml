@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        允许明文 HTTP：用户常把供应商填成内网中转站、局域网 Ollama 或 127.0.0.1 网关，
+        这些地址没有证书。收紧到仅 https 会让这类配置直接不可用。
+        风险由用户选择承担：Key 仍只存在本机加密存储中。
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

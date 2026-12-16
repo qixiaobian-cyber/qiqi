@@ -1,0 +1,58 @@
+package com.qiqi.agent.ui
+
+import com.qiqi.agent.device.DeviceCapabilities
+import com.qiqi.agent.memory.MemoryStore
+import com.qiqi.agent.skill.SkillStore
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class SystemPromptTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun build(planMode: Boolean = false, goal: String? = null): String {
+        val root: File = tmp.newFolder()
+        return SystemPrompt.build(
+            memory = MemoryStore(File(root, "MEMORY.md")),
+            skills = SkillStore(File(root, "skills")),
+            capabilities = DeviceCapabilities(),
+            deviceControlEnabled = false,
+            planMode = planMode,
+            goal = goal,
+        )
+    }
+
+    @Test
+    fun `plan mode adds read only instruction`() {
+        assertFalse(build(planMode = false).contains("当前是计划模式"))
+        assertTrue(build(planMode = true).contains("当前是计划模式"))
+        assertTrue(build(planMode = true).contains("只做只读调研"))
+    }
+
+    @Test
+    fun `goal is written into prompt`() {
+        assertFalse(build().contains("本会话目标"))
+        val prompt = build(goal = "把 v1.9.36 发出去")
+        assertTrue(prompt.contains("本会话目标：把 v1.9.36 发出去"))
+        assertTrue(prompt.contains("围绕这个目标推进"))
+    }
+
+    @Test
+    fun `blank goal is ignored`() {
+        assertFalse(build(goal = "   ").contains("本会话目标"))
+    }
+
+    @Test
+    fun `goal and plan mode can coexist`() {
+        val prompt = build(planMode = true, goal = "整理输入栏")
+        val goalAt = prompt.indexOf("本会话目标")
+        val planAt = prompt.indexOf("当前是计划模式")
+        assertTrue(goalAt > 0)
+        assertTrue(planAt > goalAt)
+    }
+}
