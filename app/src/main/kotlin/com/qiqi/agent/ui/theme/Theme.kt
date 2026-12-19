@@ -48,47 +48,44 @@ data class Appearance(
 
 val LocalAppearance = staticCompositionLocalOf { Appearance() }
 
-/** 浅色方案。背景固定为暖米色，强调色只替换 primary 与容器色。 */
+/** 浅色方案。冷白底色保持干净，强调色由用户选择。 */
 private fun lightColors(accent: Color) = lightColorScheme(
     primary = accent,
     onPrimary = Color.White,
-    primaryContainer = accent,
-    onPrimaryContainer = Color.White,
-    background = Color(0xFFF6F1E4),
-    onBackground = Color(0xFF23231C),
-    surface = Color(0xFFFFFDF7),
-    onSurface = Color(0xFF23231C),
-    // 比 surface 深一档的暖色，给时间签、工具卡这类次级元素垫底
-    surfaceVariant = Color(0xFFF3ECDB),
-    // 辅助文字要够深，浅灰写在米色底上对比度不足
-    onSurfaceVariant = Color(0xFF6F6858),
-    secondaryContainer = Color(0xFFF0E4C3),
-    onSecondaryContainer = Color(0xFF3B3729),
-    outline = Color(0xFFD9D0BA),
-    outlineVariant = Color(0xFFE4DBC4),
-    // 4.03:1 在米色底上偏低，压深到 5.0:1
-    error = Color(0xFFC22E2E),
+    primaryContainer = Color(0xFFEAEAEA),
+    onPrimaryContainer = Color(0xFF1C1C1C),
+    background = Color(0xFFF2F2F2),
+    onBackground = Color(0xFF1C1C1C),
+    surface = Color.White,
+    onSurface = Color(0xFF1C1C1C),
+    surfaceVariant = Color(0xFFF5F5F5),
+    onSurfaceVariant = Color(0xFF595959),
+    secondaryContainer = Color(0xFFF2F2F2),
+    onSecondaryContainer = Color(0xFF1C1C1C),
+    outline = Color(0xFF9E9E9E),
+    outlineVariant = Color(0xFFF2F2F2),
+    error = Color(0xFFB3261E),
     onError = Color.White,
     errorContainer = Color(0xFFFDECEC),
-    onErrorContainer = Color(0xFFB3261E),
+    onErrorContainer = Color(0xFF8C1D18),
 )
 
-/** 深色方案。深色下强调色要提亮，底色也走暖黑，否则和浅色的米色调性割裂。 */
+/** 深色方案使用偏蓝的石墨底色，与浅色界面的冷色体系对应。 */
 private fun darkColors(accent: Color) = darkColorScheme(
     primary = accent,
-    onPrimary = Color(0xFF111111),
-    primaryContainer = accent,
-    onPrimaryContainer = Color(0xFF111111),
-    background = Color(0xFF161310),
-    onBackground = Color(0xFFF2EEE6),
-    surface = Color(0xFF211D17),
-    onSurface = Color(0xFFF2EEE6),
-    surfaceVariant = Color(0xFF2A251E),
-    onSurfaceVariant = Color(0xFFA8A294),
-    secondaryContainer = Color(0xFF332E24),
-    onSecondaryContainer = Color(0xFFEDE8DC),
-    outline = Color(0xFF3B362C),
-    outlineVariant = Color(0xFF2C2820),
+    onPrimary = Color(0xFF101010),
+    primaryContainer = Color(0xFF303030),
+    onPrimaryContainer = Color(0xFFF1F1F1),
+    background = Color(0xFF101010),
+    onBackground = Color(0xFFF1F1F1),
+    surface = Color(0xFF191919),
+    onSurface = Color(0xFFF1F1F1),
+    surfaceVariant = Color(0xFF242424),
+    onSurfaceVariant = Color(0xFFB8B8B8),
+    secondaryContainer = Color(0xFF2B2B2B),
+    onSecondaryContainer = Color(0xFFF1F1F1),
+    outline = Color(0xFF777777),
+    outlineVariant = Color(0xFF303030),
     error = Color(0xFFFF6B6B),
     onError = Color(0xFF2A0A0A),
     errorContainer = Color(0xFF3A1A1A),
@@ -113,7 +110,7 @@ fun QiQiTheme(
 
     val scheme = remember(settings.accent, dark) {
         when {
-            // 动态配色只取主色，底色仍走暖米色，否则整页会被壁纸色调带跑
+            // 动态配色只取主色，底色保持冷白，避免整页被壁纸色调带跑
             settings.accent == AccentPalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
                 if (dark) dynamicDarkColorScheme(context)
                 else lightColors(dynamicLightColorScheme(context).primary)
@@ -134,7 +131,7 @@ fun QiQiTheme(
 
     CompositionLocalProvider(LocalAppearance provides appearance) {
         MaterialTheme(colorScheme = scheme) {
-            // 全局关掉点击涟漪：暖米色底上那层灰会把界面压脏
+            // 全局关掉点击涟漪，点击反馈统一由页面状态与按下态呈现
             CompositionLocalProvider(
                 LocalIndication provides NoIndication,
                 LocalRippleConfiguration provides null,

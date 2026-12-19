@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,13 +47,12 @@ import com.qiqi.agent.ui.theme.cardBorderStroke
  */
 @Composable
 fun CloudSyncScreen(
-    baseUrl: String,
     account: CloudAccount?,
     meta: CloudSyncMeta?,
     busy: Boolean,
     message: String?,
-    onBaseUrl: (String) -> Unit,
-    onRegister: (String, String) -> Unit,
+    onSendCode: (String) -> Unit,
+    onRegister: (String, String, String) -> Unit,
     onLogin: (String, String) -> Unit,
     onLogout: () -> Unit,
     onPush: () -> Unit,
@@ -61,6 +61,16 @@ fun CloudSyncScreen(
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    // 发码后 60 秒冷却
+    var cooldown by remember { mutableStateOf(0) }
+
+    LaunchedEffect(cooldown) {
+        if (cooldown > 0) {
+            kotlinx.coroutines.delay(1_000)
+            cooldown -= 1
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -68,24 +78,7 @@ fun CloudSyncScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = CircleShape,
-                modifier = Modifier.size(38.dp).clickable(onClick = onBack),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    QiIcon(QiIcon.Back, size = 17.dp, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Text(
-                "云端同步",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
+        BotHubPageHeader(title = "云备份", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -96,18 +89,13 @@ fun CloudSyncScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("服务器", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = onBaseUrl,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(AppRadius.Medium),
-                placeholder = { Text("http://你的服务器:8080", fontSize = 14.sp) },
-            )
-
             if (account == null) {
-                Text("登录 / 注册", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "云备份需要登录账号，登录后名字与头像也会跟着账号走。",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
@@ -125,10 +113,31 @@ fun CloudSyncScreen(
                     placeholder = { Text("密码（至少 6 位）", fontSize = 14.sp) },
                     visualTransformation = PasswordVisualTransformation(),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.trim() },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(AppRadius.Medium),
+                        placeholder = { Text("邮箱验证码（注册用）", fontSize = 14.sp) },
+                    )
+                    TextButton(
+                        onClick = { onSendCode(email); cooldown = 60 },
+                        enabled = !busy && email.isNotBlank() && cooldown == 0,
+                    ) {
+                        Text(if (cooldown > 0) "${cooldown}s" else "发送", fontSize = 13.sp)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(AppRadius.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(AppRadius.Large),
                         modifier = Modifier.weight(1f),
                     ) {
                         TextButton(
@@ -136,16 +145,17 @@ fun CloudSyncScreen(
                             enabled = !busy && email.isNotBlank() && password.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("登录", color = MaterialTheme.colorScheme.onPrimary, fontSize = 14.sp)
+                            Text("登录", color = MaterialTheme.colorScheme.surface, fontSize = 14.sp)
                         }
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(AppRadius.Medium),
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(AppRadius.Large),
+                        border = cardBorderStroke(),
                         modifier = Modifier.weight(1f),
                     ) {
                         TextButton(
-                            onClick = { onRegister(email, password) },
+                            onClick = { onRegister(email, password, code) },
                             enabled = !busy && email.isNotBlank() && password.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -172,12 +182,21 @@ fun CloudSyncScreen(
                         val metaText = if (meta == null) "云端还没有备份"
                         else "云端版本 v${meta.version} · ${formatCloudSize(meta.size)}"
                         Text(metaText, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (account.quotaBytes > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "已用 ${formatCloudSize(account.usedBytes)} / " +
+                                    "${formatCloudSize(account.quotaBytes)}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(AppRadius.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(AppRadius.Large),
                         modifier = Modifier.weight(1f),
                     ) {
                         TextButton(
@@ -185,12 +204,13 @@ fun CloudSyncScreen(
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("上传备份", color = MaterialTheme.colorScheme.onPrimary, fontSize = 14.sp)
+                            Text("上传备份", color = MaterialTheme.colorScheme.surface, fontSize = 14.sp)
                         }
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(AppRadius.Medium),
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(AppRadius.Large),
+                        border = cardBorderStroke(),
                         modifier = Modifier.weight(1f),
                     ) {
                         TextButton(

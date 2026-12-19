@@ -11,7 +11,7 @@ class AppearanceSettingsTest {
     fun `默认值可直接使用`() {
         val settings = AppearanceSettings()
         assertEquals(ThemeMode.SYSTEM, settings.themeMode)
-        assertEquals(AccentPalette.OLIVE, settings.accent)
+        assertEquals(AccentPalette.MONOCHROME, settings.accent)
         assertEquals(1.0f, settings.fontScale)
         assertEquals(MessageStyle.PLAIN, settings.messageStyle)
         assertEquals(WidgetStyle.DEFAULT, settings.widgetStyle)

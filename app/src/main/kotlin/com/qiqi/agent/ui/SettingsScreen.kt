@@ -82,6 +82,8 @@ fun SettingsScreen(
     onBackup: () -> Unit,
     onCloudSync: () -> Unit,
     onEditProfile: () -> Unit,
+    onAccount: () -> Unit,
+    onPetSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -90,24 +92,7 @@ fun SettingsScreen(
             .statusBarsPadding(),
     ) {
         // 顶栏
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = CircleShape,
-                modifier = Modifier.size(48.dp).plainClick(onBack),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    QiIcon(QiIcon.Back, size = 20.dp)
-                }
-            }
-            Text(
-                text = "设置", fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center),
-            )
-        }
+        BotHubPageHeader(title = "设置", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -118,7 +103,7 @@ fun SettingsScreen(
             // 应用身份：名字、头像、签名都能改
             ProfileCard(
                 profile = state.profile,
-                onClick = onEditProfile,
+                onClick = onAccount,
             )
 
             SettingsGroup("AI 配置") {
@@ -150,6 +135,14 @@ fun SettingsScreen(
             }
 
             SettingsGroup("设备与自动化") {
+                SettingsRow(
+                    icon = QiIcon.Sparkle,
+                    title = "桌宠",
+                    subtitle = if (state.general.desktopPet) "已开启 · ${state.bots.count { it.petEnabled }} 个角色允许显示"
+                    else "已关闭",
+                    onClick = onPetSettings,
+                )
+                RowDivider()
                 SettingsRow(
                     icon = QiIcon.Robot,
                     title = "手机控制",
@@ -257,7 +250,15 @@ fun SettingsScreen(
                 SettingsRow(QiIcon.Palette, "外观", onClick = onAppearance)
             }
 
-            SettingsGroup("使用与支持") {
+            SettingsGroup("账号与使用") {
+                SettingsRow(
+                    icon = QiIcon.Cloud,
+                    title = "账号资料",
+                    subtitle = if (state.cloudAccount == null) "本地身份、云备份与七站供应商"
+                    else state.cloudAccount.email,
+                    onClick = onAccount,
+                )
+                RowDivider()
                 SettingsRow(
                     icon = QiIcon.Heart,
                     title = "收藏",
@@ -343,12 +344,18 @@ private fun SettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .plainClick(onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.width(32.dp), contentAlignment = Alignment.CenterStart) {
-            QiIcon(icon, size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            QiIcon(icon, size = 18.dp, color = MaterialTheme.colorScheme.onSurface)
         }
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             subtitle?.let {

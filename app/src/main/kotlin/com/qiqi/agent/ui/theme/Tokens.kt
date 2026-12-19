@@ -15,10 +15,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 
 /**
  * 全局数值阶梯。散落的 6-30dp 圆角、0.12/0.25/0.32 遮罩和 9-22sp 字号
@@ -28,10 +32,10 @@ import androidx.compose.ui.unit.sp
 /** 圆角：微 6 / 小 10 / 中 16 / 大 24 / 超大 28 / 胶囊用 CircleShape。嵌套时内圆角 = 外圆角 - 内边距。 */
 object AppRadius {
     val Tiny = 6.dp
-    val Small = 10.dp
-    val Medium = 16.dp
-    val Large = 24.dp
-    val XLarge = 28.dp
+    val Small = 12.dp
+    val Medium = 20.dp
+    val Large = 28.dp
+    val XLarge = 32.dp
 }
 
 /** 字号阶梯：角标 12 / 辅助 13 / 次正文 14 / 正文 15 / 强调 16 / 区块标题 17 / 页面标题 20。 */
@@ -57,13 +61,13 @@ object AppSpacing {
 
 /** 阴影：卡片几乎无阴影，只有弹层明显。弹层阴影用纯黑大模糊会发死，8dp 刚好。 */
 object AppElevation {
-    val Card = 2.dp
+    val Card = 0.dp
     val Popup = 8.dp
 }
 
-/** 弹层遮罩。黑色会把暖米色底压成灰褐，用极淡的暖黑，只轻轻压一层。 */
+/** 弹层遮罩使用低饱和冷黑，保留页面层次与文本可读性。 */
 val ScrimColor: Color
-    get() = Color(0xFF2A2318).copy(alpha = 0.16f)
+    get() = Color(0xFF101827).copy(alpha = 0.2f)
 
 /** 贴在顶栏/输入栏旁的锚定菜单不压暗背景，只留一层透明的点击拦截层。 */
 val ScrimNone: Color
@@ -72,8 +76,7 @@ val ScrimNone: Color
 /**
  * 液态玻璃：半透明底 + 上缘反光 + 1dp 亮边 + 柔和外阴影。
  *
- * 不做高斯模糊——糊一层毛玻璃会把背后的暖米色搅成灰，反而脏；
- * 这里只让背景透一点点，再靠高光和亮边把面板“立”起来。
+ * 不做高斯模糊；这里只让背景透一点，再用细高光和柔和阴影区分层级。
  */
 object AppGlass {
     /** 面板底色透明度：太低字会飘，太高就退化成实心白。 */
@@ -81,8 +84,8 @@ object AppGlass {
     const val AlphaStrong = 0.9f
     val RimTop = Color.White.copy(alpha = 0.9f)
     val RimBottom = Color.White.copy(alpha = 0.25f)
-    val InnerShade = Color(0x0D2A2318)
-    val Shadow = Color(0x242A2318)
+    val InnerShade = Color(0x0D101827)
+    val Shadow = Color(0x24101827)
 }
 
 /**
@@ -111,6 +114,43 @@ fun Modifier.solidPanel(
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - inset * 2, size.height - inset * 2),
                 cornerRadius = CornerRadius(corner.toPx() - inset),
+                style = Stroke(1.dp.toPx()),
+            )
+        }
+}
+
+/**
+ * 共享玻璃 pane。用 1.6 的 hazeEffect：模糊、底色、高光、描边都在同一个 effect 节点里画，
+ * 不会再出现 0.7 那种分块白色矩形。
+ */
+@Composable
+fun Modifier.glassPane(
+    hazeState: dev.chrisbanes.haze.HazeState,
+    corner: Dp = AppRadius.XLarge,
+    tint: Color = MaterialTheme.colorScheme.surface,
+    tintAlpha: Float = 0.62f,
+    blurRadius: Dp = 26.dp,
+    elevation: Dp = 12.dp,
+): Modifier {
+    val shape = RoundedCornerShape(corner)
+    val rim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    return this
+        .shadow(elevation, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.22f))
+        .clip(shape)
+        .hazeEffect(state = hazeState, style = HazeStyle(tint = HazeTint(tint.copy(alpha = tintAlpha)))) {
+            this.blurRadius = blurRadius
+            this.noiseFactor = 0.02f
+        }
+        .drawWithContent {
+            drawContent()
+            val inset = 0.7.dp.toPx()
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.55f), rim, Color.White.copy(alpha = 0.22f)),
+                ),
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - inset * 2, size.height - inset * 2),
+                cornerRadius = CornerRadius((corner.toPx() - inset).coerceAtLeast(0f)),
                 style = Stroke(1.dp.toPx()),
             )
         }
@@ -160,7 +200,7 @@ fun Modifier.liquidGlass(
 
 /** 卡片细边：纯色底上靠这条 1dp 边区分层次。 */
 @Composable
-fun cardBorderStroke() = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+fun cardBorderStroke() = BorderStroke(1.dp, MaterialTheme.colorScheme.background)
 
 /** 用户气泡（右对齐）：右上角收窄，气泡朝向说话的人。 */
 val UserBubbleShape = RoundedCornerShape(
@@ -177,3 +217,17 @@ val AssistantBubbleShape = RoundedCornerShape(
     bottomStart = 20.dp,
     bottomEnd = 20.dp,
 )
+
+/**
+ * 气泡底色。
+ *
+ * 聊天页的两种气泡都不能用品牌主色：用户气泡是浅蓝，助手气泡是浅灰，
+ * 对比靠明度而不是色相，黑白主题下也不会冒出突兀的蓝色。
+ */
+@Composable
+fun userBubbleColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF2B3B52) else Color(0xFFDCE7F5)
+
+@Composable
+fun assistantBubbleColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF242424) else Color(0xFFF1F1F1)

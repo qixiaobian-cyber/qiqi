@@ -47,6 +47,7 @@ fun GeneralScreen(
     dreamMessage: String?,
     onDreamNow: () -> Unit,
     onBack: () -> Unit,
+    onPetSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -54,20 +55,7 @@ fun GeneralScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.size(38.dp).clickable(onClick = onBack),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    QiIcon(QiIcon.Back, size = 17.dp, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Text(
-                "通用", fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center),
-            )
-        }
+        BotHubPageHeader(title = "通用", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -196,11 +184,18 @@ fun GeneralScreen(
                     onChange = { onChange(settings.copy(yandere = it)) },
                 )
                 Spacer(Modifier.height(4.dp))
-                ToggleRow(
+                BotHubSwitchRow(
                     title = "桌宠模式",
-                    hint = "关掉后不会再出现悬浮球",
+                    subtitle = "关掉后不会再出现悬浮球",
                     checked = settings.desktopPet,
-                    onChange = { onChange(settings.copy(desktopPet = it)) },
+                    onCheckedChange = { onChange(settings.copy(desktopPet = it)) },
+                )
+                BotHubDivider()
+                BotHubRow(
+                    title = "桌宠设置",
+                    subtitle = "运行状态、权限和互动",
+                    icon = QiIcon.Sparkle,
+                    onClick = onPetSettings,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(

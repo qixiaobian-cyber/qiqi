@@ -1,10 +1,14 @@
 package com.qiqi.agent.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import com.qiqi.agent.data.StoredSession
 import com.qiqi.agent.data.group
 import com.qiqi.agent.ui.theme.AppRadius
-import com.qiqi.agent.ui.theme.cardBorderStroke
 
 /**
  * 会话抽屉，从聊天页左侧滑出。
@@ -87,13 +92,14 @@ fun SessionDrawer(
             .fillMaxWidth(0.84f)
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         // 身份：大头像 + 名字 + 签名
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 18.dp, top = 24.dp, bottom = 14.dp),
+                .padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
@@ -108,7 +114,7 @@ fun SessionDrawer(
                         .plainClick(onPickAvatar),
                     contentAlignment = Alignment.Center,
                 ) {
-                    QiIcon(QiIcon.Pencil, size = 13.dp, color = MaterialTheme.colorScheme.primary)
+                    QiIcon(QiIcon.Pencil, size = 13.dp, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
 
@@ -206,7 +212,7 @@ fun SessionDrawer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                modifier = Modifier.size(52.dp).plainClick(onSettings),
+                modifier = Modifier.size(48.dp).plainClick(onSettings),
                 contentAlignment = Alignment.Center,
             ) {
                 ProfileAvatar(state.profile, 52.dp)
@@ -215,7 +221,7 @@ fun SessionDrawer(
             Spacer(Modifier.weight(1f))
 
             Surface(
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurface,
                 shape = CircleShape,
                 modifier = Modifier.plainClick(onNew),
             ) {
@@ -320,11 +326,11 @@ private fun EntryRow(icon: QiIcon, label: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .plainClick(onClick)
-            .padding(vertical = 14.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
-            QiIcon(icon, size = 20.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            QiIcon(icon, size = 19.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.Medium)
     }
@@ -338,26 +344,53 @@ private fun SessionRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = tween(100),
+        label = "sessionPressScale",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.background,
+        animationSpec = tween(180),
+        label = "sessionSelectionColor",
+    )
     Surface(
-        color = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(AppRadius.Large),
-        border = if (isCurrent) null else cardBorderStroke(),
+        color = containerColor,
+        shape = RoundedCornerShape(AppRadius.Medium),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .padding(vertical = 2.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(
+                        if (isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.background,
+                        CircleShape,
+                    ),
+            )
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = session.title,
-                fontSize = 16.sp,
-                fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                fontSize = 15.sp,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

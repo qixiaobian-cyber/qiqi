@@ -80,10 +80,10 @@ fun BotSettingsScreen(
 ) {
     BotPage(title = "Bot 设置", onBack = onBack) {
         BotCard {
-            HubRow(icon = "🪪", title = "基础设置", onClick = onBasics)
+            HubRow(icon = "ℹ", title = "基础设置", onClick = onBasics)
             RowDivider()
             HubRow(
-                icon = "💬",
+                icon = "●",
                 title = "主对话",
                 hint = "置顶且固定叫主对话，可在这里换",
                 arrow = true,
@@ -93,7 +93,7 @@ fun BotSettingsScreen(
 
         BotCard {
             HubRow(
-                icon = "✳",
+                icon = "✧",
                 title = "进化",
                 switch = bot.evolveEnabled,
                 onSwitch = onEvolveToggle,
@@ -101,7 +101,7 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "▤",
+                icon = "▧",
                 title = "记忆",
                 switch = bot.memoryEnabled,
                 onSwitch = onMemoryToggle,
@@ -207,7 +207,7 @@ fun BotLifeScreen(
         Section("主动消息")
         BotCard {
             HubRow(
-                icon = "💬",
+                icon = "●",
                 title = "允许 Ta 主动发送消息",
                 switch = bot.proactiveEnabled,
                 onSwitch = onSendToggle,
@@ -301,7 +301,7 @@ fun BotEvolveScreen(
         Section("自动沉淀人格与记忆")
         BotCard {
             HubRow(
-                icon = "✳",
+                icon = "✧",
                 title = "启用进化",
                 hint = "关闭后暂停自动进化。",
                 switch = bot.evolveEnabled,
@@ -336,7 +336,7 @@ fun BotEvolveScreen(
         Section("两份文档")
         BotCard {
             HubRow(
-                icon = "✳",
+                icon = "✧",
                 title = "人格",
                 hint = soul.summary.ifBlank { if (soul.isEmpty) "还没有沉淀" else "已沉淀" },
                 arrow = true,
@@ -751,20 +751,7 @@ private fun BotPage(
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = CircleShape,
-                    modifier = Modifier.size(48.dp).clickable(onClick = onBack),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        QiIcon(QiIcon.Back, size = 20.dp)
-                    }
-                }
-                Text(
-                    title, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center),
-                )
-            }
+            BotHubPageHeader(title = title, onBack = onBack)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -826,6 +813,24 @@ private fun HubRow(
     dimmed: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
+    val vectorIcon = when (icon) {
+        "🪪", "ℹ" -> QiIcon.Info
+        "💬", "●" -> QiIcon.Chat
+        "✳", "✧" -> QiIcon.Sparkle
+        "▤", "▧", "📄", "📝" -> QiIcon.Document
+        "🤖" -> QiIcon.Robot
+        "🔊" -> QiIcon.Speaker
+        "🔔" -> QiIcon.Bell
+        "⏳", "🕰" -> QiIcon.Clock
+        "🖤" -> QiIcon.Heart
+        "🫧" -> QiIcon.Circle
+        "🔧" -> QiIcon.Gear
+        "⌨" -> QiIcon.Keyboard
+        "📤" -> QiIcon.Upload
+        "🌙" -> QiIcon.CircleHalf
+        "☀" -> QiIcon.Sparkle
+        else -> QiIcon.Info
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -841,7 +846,7 @@ private fun HubRow(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(icon, fontSize = 14.sp)
+                QiIcon(vectorIcon, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(12.dp))
         }

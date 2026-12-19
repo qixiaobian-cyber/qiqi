@@ -97,12 +97,12 @@ class MainActivity : ComponentActivity() {
             viewModelRef?.setProfileAvatarImage(uri)
         }
 
-    /** 选一张照片发给七七。 */
+    /** 选照片发给七七：走系统 Photo Picker（对应图一的「照片/图集」多选界面）。 */
     private val pickPhoto =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris: List<Uri> ->
             viewModelRef?.cancelPhotoPicking()
-            if (uri == null) return@registerForActivityResult
-            viewModelRef?.attachPhoto(uri)
+            if (uris.isEmpty()) return@registerForActivityResult
+            viewModelRef?.attachPhotos(uris)
         }
 
     /** 选任意文件当附件：不限定类型，模型自己判断能不能读。 */
@@ -192,12 +192,17 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(state.photoPicking) {
                     if (state.photoPicking) {
-                        pickPhoto.launch(arrayOf("image/*"))
+                        pickPhoto.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            ),
+                        )
                     }
                 }
 
                 LaunchedEffect(state.filePicking) {
                     if (state.filePicking) {
+                        // 不限定 MIME，并在首次打开时定位到设备存储根目录（对应图二的设备文件页）
                         pickAttachment.launch(arrayOf("*/*"))
                     }
                 }

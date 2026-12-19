@@ -65,20 +65,7 @@ fun AppearanceScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.size(38.dp).clickable(onClick = onBack),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    QiIcon(QiIcon.Back, size = 17.dp, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Text(
-                "外观", fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center),
-            )
-        }
+        BotHubPageHeader(title = "外观", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -89,14 +76,14 @@ fun AppearanceScreen(
         ) {
             AppearanceCard {
                 AppearanceRow(
-                    icon = "◐",
+                    icon = QiIcon.CircleHalf,
                     title = "主题模式",
                     value = settings.themeMode.label,
                     onClick = { picking = Picker.THEME },
                 )
                 CardDivider()
                 AppearanceRow(
-                    icon = "◑",
+                    icon = QiIcon.Palette,
                     title = "强调色",
                     value = settings.accent.label,
                     onClick = { picking = Picker.ACCENT },
@@ -105,35 +92,35 @@ fun AppearanceScreen(
 
             AppearanceCard {
                 AppearanceRow(
-                    icon = "Aa",
+                    icon = QiIcon.Chat,
                     title = "聊天字体大小",
                     value = "当前 ${(settings.fontScale * 100).toInt()}%",
                     onClick = { picking = Picker.FONT },
                 )
                 CardDivider()
                 AppearanceRow(
-                    icon = "▥",
+                    icon = QiIcon.Document,
                     title = "AI 消息样式",
                     value = settings.messageStyle.label,
                     onClick = { picking = Picker.MESSAGE },
                 )
                 CardDivider()
                 AppearanceRow(
-                    icon = "◧",
+                    icon = QiIcon.Chat,
                     title = "对话样式",
                     value = settings.chatLayout.label,
                     onClick = { picking = Picker.CHAT },
                 )
                 CardDivider()
                 AppearanceRow(
-                    icon = "◯",
+                    icon = QiIcon.Circle,
                     title = "控件样式",
                     value = settings.widgetStyle.label,
                     onClick = { picking = Picker.WIDGET },
                 )
                 CardDivider()
                 AppearanceRow(
-                    icon = "▣",
+                    icon = QiIcon.Image,
                     title = "聊天背景",
                     value = if (settings.backgroundImage.isEmpty()) "选择聊天背景图片并调整遮罩、模糊"
                     else "已设置 · 遮罩 ${(settings.backgroundDim * 100).toInt()}%",
@@ -239,7 +226,7 @@ private fun CardDivider() {
 
 @Composable
 private fun AppearanceRow(
-    icon: String,
+    icon: QiIcon,
     title: String,
     value: String,
     onClick: () -> Unit,
@@ -251,8 +238,13 @@ private fun AppearanceRow(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
-            Text(icon, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.09f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            QiIcon(icon, size = 18.dp, color = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -305,11 +297,7 @@ private fun ChoiceSheet(
                         modifier = Modifier.weight(1f),
                     )
                     if (index == selected) {
-                        Text(
-                            "✓",
-                            fontSize = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+                        QiIcon(QiIcon.Check, size = 20.dp, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -357,19 +345,12 @@ private fun AccentSheet(
                             )
                         }
                     }
-                    if (palette == selected) {
-                        Text(
-                            "◉",
-                            fontSize = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    } else {
-                        Text(
-                            "○",
-                            fontSize = 18.sp,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    }
+                    QiIcon(
+                        if (palette == selected) QiIcon.Check else QiIcon.Circle,
+                        size = 20.dp,
+                        color = if (palette == selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline,
+                    )
                 }
             }
         }
@@ -382,6 +363,8 @@ private fun AccentSwatch(palette: AccentPalette) {
     val light = Color(palette.lightPrimary)
     val tint = when (palette) {
         AccentPalette.DYNAMIC -> Color(0xFFE3E8FF)
+        AccentPalette.MONOCHROME -> Color(0xFFF2F2F2)
+        AccentPalette.COBALT -> Color(0xFFE5EBFF)
         AccentPalette.OLIVE -> Color(0xFFE7EBDD)
         AccentPalette.PLAIN -> Color(0xFFEFEFEF)
         AccentPalette.SAKURA -> Color(0xFFFFE3EC)

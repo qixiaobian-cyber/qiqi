@@ -1,9 +1,19 @@
 package com.qiqi.agent.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -49,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +77,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -76,17 +90,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.blur
+import dev.chrisbanes.haze.hazeSource
 import android.os.SystemClock
 import com.qiqi.agent.ui.theme.AppElevation
 import com.qiqi.agent.ui.theme.AppRadius
 import com.qiqi.agent.ui.theme.AssistantBubbleShape
 import com.qiqi.agent.ui.theme.UserBubbleShape
+import com.qiqi.agent.ui.theme.assistantBubbleColor
+import com.qiqi.agent.ui.theme.userBubbleColor
 import com.qiqi.agent.ui.theme.LocalAppearance
 import com.qiqi.agent.ui.theme.ScrimNone
 import com.qiqi.agent.ui.theme.cardBorderStroke
 import com.qiqi.agent.ui.theme.liquidGlass
 import com.qiqi.agent.ui.theme.solidPanel
 import com.qiqi.agent.ui.ProfileAvatar
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qiqi.agent.core.loop.ApprovalDecision
 import com.qiqi.agent.core.model.ToolRisk
@@ -99,6 +119,23 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // 首次启动的账号页：优先级最高，跳过或登录后不再出现
+    if (state.showWelcome) {
+        WelcomeScreen(
+            busy = state.cloudBusy,
+            message = state.welcomeMessage,
+            codeSent = state.codeSent,
+            onSendCode = viewModel::sendCloudCode,
+            onLogin = { email, password -> viewModel.welcomeAuth(false, email, password) },
+            onRegister = { email, password, code ->
+                viewModel.welcomeAuth(true, email, password, code)
+            },
+            onLinkQizhan = viewModel::welcomeLinkQizhan,
+            onSkip = viewModel::skipWelcome,
+        )
+        return
+    }
 
     // 供应商编辑是全屏浮层，优先级高于页面栈
     val modelDraft = state.modelDraft
@@ -151,7 +188,22 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
 
     // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置
     val settingsScroll = rememberScrollState()
-    PageContent(screen, state, viewModel, settingsScroll)
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            (fadeIn(tween(180)) +
+                slideInHorizontally(initialOffsetX = { it / 18 }, animationSpec = tween(240)) +
+                scaleIn(initialScale = 0.985f, animationSpec = tween(220)))
+                .togetherWith(
+                    fadeOut(tween(130)) +
+                        slideOutHorizontally(targetOffsetX = { -it / 22 }, animationSpec = tween(180)) +
+                        scaleOut(targetScale = 0.99f, animationSpec = tween(180)),
+                )
+        },
+        label = "pageTransition",
+    ) { targetScreen ->
+        PageContent(targetScreen, state, viewModel, settingsScroll)
+    }
 
     // 身份编辑框放在页面之上：抽屉和设置页都从这里弹，不用各写一份
     if (state.profileEditing) {
@@ -175,6 +227,33 @@ private fun PageContent(
 ) {
     when (screen) {
         Screen.Chat -> ChatScreen(viewModel, state)
+
+        Screen.AccountCenter -> AccountCenterScreen(
+            profile = state.profile,
+            account = state.cloudAccount,
+            cloudMeta = state.cloudMeta,
+            cloudBusy = state.cloudBusy,
+            cloudMessage = state.cloudMessage,
+            providers = state.providers,
+            qizhanQuota = state.qizhanQuota,
+            qizhanUsedQuota = state.qizhanUsedQuota,
+            qizhanMessage = state.qizhanMessage,
+            onBack = viewModel::back,
+            onEditProfile = viewModel::openProfileInfo,
+            onCloudSync = viewModel::openCloudSync,
+            onCloudPush = viewModel::cloudPush,
+            onCloudPull = viewModel::cloudPull,
+            onProviders = viewModel::openProviders,
+            onRefreshQizhan = viewModel::syncQizhanProvider,
+        )
+
+        Screen.ProfileInfo -> ProfileInfoScreen(
+            profile = state.profile,
+            avatarError = state.profileAvatarError,
+            onBack = viewModel::back,
+            onSave = viewModel::saveProfile,
+            onPickAvatar = viewModel::pickProfileAvatar,
+        )
 
         Screen.Search -> SearchScreen(
             state = state,
@@ -213,6 +292,8 @@ private fun PageContent(
             onBackup = viewModel::openBackup,
             onCloudSync = viewModel::openCloudSync,
             onEditProfile = viewModel::openProfileEditor,
+            onAccount = viewModel::openAccountCenter,
+            onPetSettings = viewModel::openPetSettings,
         )
 
         Screen.Memory -> MemoryScreen(
@@ -236,12 +317,11 @@ private fun PageContent(
         )
 
         Screen.CloudSync -> CloudSyncScreen(
-            baseUrl = state.cloudBaseUrl,
             account = state.cloudAccount,
             meta = state.cloudMeta,
             busy = state.cloudBusy,
             message = state.cloudMessage,
-            onBaseUrl = viewModel::setCloudBaseUrl,
+            onSendCode = viewModel::sendCloudCode,
             onRegister = viewModel::cloudRegister,
             onLogin = viewModel::cloudLogin,
             onLogout = viewModel::cloudLogout,
@@ -369,6 +449,16 @@ private fun PageContent(
             dreamRunning = state.dreamRunning,
             dreamMessage = state.dreamMessage,
             onDreamNow = viewModel::runDreamNow,
+            onBack = viewModel::back,
+            onPetSettings = viewModel::openPetSettings,
+        )
+
+        Screen.Pet -> PetSettingsScreen(
+            bots = state.bots,
+            settings = state.general,
+            screenReadable = state.capabilities.canControlScreen,
+            onGeneralChange = viewModel::updateGeneral,
+            onPetToggle = viewModel::setBotPet,
             onBack = viewModel::back,
         )
 
@@ -856,12 +946,47 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    // Activity 退后台时输入框仍持有焦点，系统回前台会恢复 IME。退到后台先清掉焦点，
+    // 这样重新打开七七时保持安静，用户点输入栏后才拉起键盘。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, focusManager, keyboard) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var modelSheetOpen by remember { mutableStateOf(false) }
     var goalOpen by remember { mutableStateOf(false) }
     var goalText by remember { mutableStateOf("") }
+    // 「+」菜单提在页面层：面板要和聊天内容共享 HazeState 才能做出背景模糊
+    var composerMenuOpen by remember { mutableStateOf(false) }
+    val hazeState = remember { dev.chrisbanes.haze.HazeState() }
+
+    // 抽屉里没有任何输入框，打开时（含手势滑开）先把焦点与键盘收起。
+    // 盯 targetValue 而不是 currentValue：等动画结束再收，键盘会先跟着滑一帧。
+    LaunchedEffect(drawerState.targetValue) {
+        if (drawerState.targetValue != DrawerValue.Closed) {
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
 
     // 切换会话后自动收起抽屉
     fun closeDrawer() = scope.launch { drawerState.close() }
+
+    /** 点空白处收起键盘：聊天区与空状态共用。 */
+    fun dismissKeyboard() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -895,10 +1020,13 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     ) {
         ChatBackground(state.appearance)
 
-        Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        Column(modifier = Modifier.fillMaxSize().imePadding().hazeSource(hazeState)) {
             ChatTopBar(
                 state = state,
-                onMenu = { scope.launch { drawerState.open() } },
+                onMenu = {
+                    dismissKeyboard()
+                    scope.launch { drawerState.open() }
+                },
                 // 顶栏胶囊：Bot 和群聊都在这个面板里切
                 onBot = viewModel::openBotSwitcher,
                 onMore = viewModel::openSessionMenu,
@@ -912,7 +1040,9 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     needsSetup = state.needsSetup,
                     onSetup = viewModel::openProviders,
                     appName = state.appName,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) },
                 )
             } else {
                 MessageList(
@@ -939,7 +1069,9 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     running = state.isRunning,
                     highlightId = state.highlightMessageId,
                     onHighlightShown = viewModel::clearHighlight,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) },
                 )
             }
 
@@ -964,27 +1096,14 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
             Composer(
                 state = state,
+                onMenuOpenChange = { composerMenuOpen = it },
                 onChange = viewModel::updateInput,
                 onSend = viewModel::send,
                 onCancel = viewModel::cancelRun,
                 onTogglePause = viewModel::togglePause,
-                onPickModel = { modelSheetOpen = true },
-                onMenuPick = { action ->
-                    when (action) {
-                        ComposerAction.CAMERA -> viewModel.takePhoto()
-                        ComposerAction.PHOTO -> viewModel.pickPhoto()
-                        ComposerAction.FILE -> viewModel.pickFile()
-                        ComposerAction.PLAN -> viewModel.togglePlanMode()
-                        ComposerAction.GOAL -> {
-                            goalText = state.goal.orEmpty()
-                            goalOpen = true
-                        }
-                        // 技能是二级面板，不会走到这里
-                        ComposerAction.SKILLS -> Unit
-                    }
-                },
-                onSkill = viewModel::useSkill,
                 onRemoveAttachment = viewModel::removeAttachment,
+                onClearQuote = viewModel::clearQuote,
+                onClearConversationQuote = viewModel::clearConversationQuote,
                 onClearPlan = viewModel::togglePlanMode,
                 onEditGoal = {
                     goalText = state.goal.orEmpty()
@@ -993,6 +1112,35 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 onClearGoal = viewModel::clearGoal,
             )
         }
+
+        // 菜单覆盖层要压在 Column 上面，所以跟在 Column 外面
+        ComposerMenuOverlay(
+            hazeState = hazeState,
+            expanded = composerMenuOpen,
+            apps = state.mcpServers.filter { it.enabled },
+            skills = state.skills.filter { it.enabled },
+            onPick = { action ->
+                composerMenuOpen = false
+                when (action) {
+                    ComposerAction.CAMERA -> viewModel.takePhoto()
+                    ComposerAction.PHOTO -> viewModel.pickPhoto()
+                    ComposerAction.FILE -> viewModel.pickFile()
+                    ComposerAction.QUOTE -> viewModel.openQuotePicker()
+                    // 技能与应用都是二级面板，不会走到这里
+                    ComposerAction.SKILLS -> Unit
+                    ComposerAction.APPS -> Unit
+                }
+            },
+            onApp = { app ->
+                composerMenuOpen = false
+                viewModel.useApp(app)
+            },
+            onSkill = { skill ->
+                composerMenuOpen = false
+                viewModel.useSkill(skill)
+            },
+            onDismiss = { composerMenuOpen = false },
+        )
 
         if (goalOpen) {
             GoalDialog(
@@ -1057,6 +1205,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 onDismiss = viewModel::closeSessionMenu,
                 onNewChat = viewModel::newSession,
                 onFind = viewModel::openFind,
+                onPickModel = { viewModel.closeSessionMenu(); modelSheetOpen = true },
                 onBrowser = viewModel::openBrowser,
                 onTerminal = viewModel::openTerminal,
                 onProcesses = viewModel::openProcessList,
@@ -1097,6 +1246,15 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 message = usageMessage,
                 contextUsage = state.contextUsage,
                 onDismiss = viewModel::closeUsage,
+            )
+        }
+
+        // 引用对话：选另一条会话带进输入栏
+        if (state.quotePickerOpen) {
+            QuotePickerSheet(
+                conversations = state.quoteConversations,
+                onPick = viewModel::pickQuoteConversation,
+                onDismiss = viewModel::closeQuotePicker,
             )
         }
 
@@ -1142,8 +1300,14 @@ private fun ChatTopBar(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleButton(onClick = onMenu) {
-            QiIcon(QiIcon.Menu, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = CircleShape,
+            modifier = Modifier.size(48.dp).rowPress(onMenu),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                QiIcon(QiIcon.Menu, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
+            }
         }
 
         Spacer(Modifier.width(10.dp))
@@ -1153,7 +1317,8 @@ private fun ChatTopBar(
         Row(
             modifier = Modifier
                 .widthIn(max = 200.dp)
-                .liquidGlass(corner = 24.dp, alpha = 0.72f, elevation = 6.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
                 .clickable(onClick = onBot)
                 .padding(start = 7.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1188,16 +1353,18 @@ private fun ChatTopBar(
 
         Spacer(Modifier.width(10.dp))
 
+        // 上下文环放在「…」左边同一个白色胶囊里，两块各自可点
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.liquidGlass(corner = 22.dp, alpha = 0.72f, elevation = 6.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface),
         ) {
-            // 没有会话时这格是临时对话开关；有会话时看上下文用量
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onContext)
-                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                    .size(48.dp)
+                    .rowPress(onContext),
+                contentAlignment = Alignment.Center,
             ) {
                 when {
                     // 运行中先给状态，用多少上下文等停下来再看
@@ -1217,9 +1384,9 @@ private fun ChatTopBar(
             }
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onMore)
-                    .padding(start = 6.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                    .size(48.dp)
+                    .rowPress(onMore),
+                contentAlignment = Alignment.Center,
             ) {
                 QiIcon(QiIcon.More, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
             }
@@ -1256,12 +1423,12 @@ private fun DefaultBotAvatar(size: androidx.compose.ui.unit.Dp = 30.dp) {
             .clip(CircleShape)
             .background(
                 androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFFB9C6F5), Color(0xFF9A8CE8)),
+                    listOf(Color(0xFF7192FF), Color(0xFF3159D9)),
                 ),
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text("••", fontSize = (size.value * 0.4f).sp, color = Color(0xFF3B3B4F))
+        QiIcon(QiIcon.Sparkle, size = size * 0.48f, color = Color.White, stroke = 1.8.dp)
     }
 }
 
@@ -1577,7 +1744,7 @@ private fun CircleButton(
                     .background(MaterialTheme.colorScheme.secondaryContainer)
                 else Modifier.liquidGlass(corner = size / 2, alpha = 0.72f, elevation = 6.dp)
             )
-            .clickable(onClick = onClick),
+            .rowPress(onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -1587,6 +1754,7 @@ private fun SessionMenu(
     onDismiss: () -> Unit,
     onNewChat: () -> Unit,
     onFind: () -> Unit,
+    onPickModel: () -> Unit,
     onBrowser: () -> Unit,
     onTerminal: () -> Unit,
     onProcesses: () -> Unit,
@@ -1612,6 +1780,7 @@ private fun SessionMenu(
         ) {
             MenuRow(QiIcon.Pencil, "开启新聊天", onNewChat)
             MenuRow(QiIcon.Search, "在聊天中查找", onFind)
+            MenuRow(QiIcon.Sparkle, "切换模型", onPickModel)
             MenuRow(QiIcon.Browser, "打开浏览器", onBrowser)
             MenuRow(QiIcon.Terminal, "打开终端", onTerminal)
             MenuRow(QiIcon.List, "后台进程", onProcesses)
@@ -1655,23 +1824,46 @@ private fun EmptyState(
     appName: String,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(82.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    QiIcon(QiIcon.Sparkle, size = 30.dp, color = MaterialTheme.colorScheme.onPrimary, stroke = 1.8.dp)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
             Text(
-                text = appName,
-                fontSize = 44.sp,
-                fontWeight = FontWeight.Bold,
+                text = "你好，我是$appName",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
-                text = if (needsSetup) "先添加一个模型供应商" else "有什么可以帮你？",
+                text = if (needsSetup) "连接一个模型服务，开始第一段对话。"
+                else "把问题交给我，我们一起慢慢拆解。",
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (needsSetup) {
-                Spacer(Modifier.height(16.dp))
-                BlackPill("添加供应商", onSetup)
+                Spacer(Modifier.height(22.dp))
+                BlackPill("连接模型服务", onSetup)
             }
         }
     }
@@ -1748,9 +1940,20 @@ private fun MessageList(
         onHighlightShown()
     }
 
+    // 翻到上面看历史时，给一个回到底部的悬浮按钮，不用一点点往下拖
+    val awayFromBottom by remember {
+        androidx.compose.runtime.derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            display.isNotEmpty() && last < display.lastIndex - 2
+        }
+    }
+    val scope = rememberCoroutineScope()
+
+    Box(modifier = modifier.fillMaxWidth()) {
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -1810,6 +2013,28 @@ private fun MessageList(
                     (row.turnKey in processTurns && folded(row.turnKey) &&
                         !(running && row.turnKey == lastTurn)),
             )
+            }
+        }
+    }
+
+        if (awayFromBottom) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = CircleShape,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 12.dp)
+                    .size(40.dp)
+                    .rowPress {
+                        scope.launch {
+                            listState.animateScrollToItem(display.lastIndex)
+                        }
+                    },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    QiIcon(QiIcon.ChevronDown, size = 18.dp, color = MaterialTheme.colorScheme.onSurface)
+                }
             }
         }
     }
@@ -2113,12 +2338,7 @@ private fun MessageItem(
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Surface(
-                    // 大面积深绿会压住整页，掺一点背景色让它退半步
-                    color = androidx.compose.ui.graphics.lerp(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.background,
-                        0.12f,
-                    ),
+                    color = userBubbleColor(),
                     shape = UserBubbleShape,
                     modifier = Modifier
                         .widthIn(max = 300.dp)
@@ -2145,13 +2365,37 @@ private fun MessageItem(
                                 }
                             }
                         }
+                        // 引用块：左侧一条竖线，上面小字显示被引用的原文
+                        message.quote?.let { quoted ->
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(max = 272.dp)
+                                    .padding(bottom = 6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .heightIn(min = 30.dp)
+                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = quoted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         // 只有图片没有文字时不画空行
                         if (message.text.isNotBlank()) {
                             Text(
                                 text = message.text,
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -2298,10 +2542,8 @@ private fun AssistantText(
         // 左上角收窄，与用户气泡方向相反
         val bubble = AssistantBubbleShape
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = assistantBubbleColor(),
             shape = bubble,
-            border = cardBorderStroke(),
-            shadowElevation = AppElevation.Card,
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
             Text(
@@ -2468,6 +2710,100 @@ private fun MessageActionSheet(
             if (canRegenerate) SheetItem(QiIcon.Refresh, "重新生成", onRegenerate)
             SheetItem(QiIcon.Share, "分享", onShare)
             SheetItem(QiIcon.Trash, "删除这条回复", onDelete, isDestructive = true)
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+/**
+ * 引用对话选择面板：列出除当前会话之外的其它会话，点一条就带回输入栏。
+ * 对应 BotHub 的「引用对话」——引用的是另一段对话，而不是当前会话里的某条消息。
+ */
+@Composable
+private fun QuotePickerSheet(
+    conversations: List<QuoteConversation>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ScrimNone)
+            .clickable(onClick = onDismiss),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .shadow(20.dp, RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large), clip = false)
+                .clip(RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large))
+                .background(MaterialTheme.colorScheme.surface)
+                .navigationBarsPadding()
+                .padding(vertical = 10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
+                        RoundedCornerShape(50),
+                    ),
+            )
+            Text(
+                text = "引用对话",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp),
+            )
+            if (conversations.isEmpty()) {
+                Text(
+                    text = "还没有其它可以引用的对话",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                    items(conversations, key = { it.sessionId }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(item.sessionId) }
+                                .padding(horizontal = 20.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            QiIcon(
+                                QiIcon.Chat,
+                                size = 18.dp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (item.preview.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = item.preview,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
         }
     }
@@ -3209,19 +3545,18 @@ private fun MentionPicker(
 @Composable
 private fun Composer(
     state: ChatUiState,
+    onMenuOpenChange: (Boolean) -> Unit,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
     onTogglePause: () -> Unit,
-    onPickModel: () -> Unit,
-    onMenuPick: (ComposerAction) -> Unit,
-    onSkill: (Skill) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onClearQuote: () -> Unit,
+    onClearConversationQuote: () -> Unit,
     onClearPlan: () -> Unit,
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
     // 输入框自己持有一份 TextFieldState。旧的两个回调式重载（String / TextFieldValue）
     // 由 IME 拥有 composition，发送后外部清空时，输入法会把未上屏的组词再提交一遍，
     // 表现为「发出去的话又回到输入框」。缓冲区版把文本、选区、组词都放在可写的 state 里，
@@ -3272,8 +3607,8 @@ private fun Composer(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 // 输入栏是常驻元素，用实心面板而不是玻璃
-                .solidPanel(corner = AppRadius.Large, elevation = 6.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .solidPanel(corner = AppRadius.XLarge, elevation = 6.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
                 if (mentionOpen) {
                     MentionPicker(
@@ -3286,72 +3621,49 @@ private fun Composer(
                 ComposerChips(
                     state = state,
                     onRemoveAttachment = onRemoveAttachment,
+                    onClearQuote = onClearQuote,
+                    onClearConversationQuote = onClearConversationQuote,
                     onClearPlan = onClearPlan,
                     onEditGoal = onEditGoal,
                     onClearGoal = onClearGoal,
                 )
 
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (fieldState.text.isEmpty()) {
-                        Text(
-                            "输入消息…",
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    BasicTextField(
-                        state = fieldState,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp, max = 120.dp),
-                        textStyle = LocalTextStyle.current.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(
-                            minHeightInLines = 1,
-                            maxHeightInLines = 6,
-                        ),
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
-
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircleButton(onClick = { menuOpen = true }) {
-                        QiIcon(QiIcon.Plus, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
-                    }
-
-                    Spacer(Modifier.width(10.dp))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(AppRadius.Tiny))
-                            .clickable(onClick = onPickModel),
-                    ) {
-                        Text(
-                            text = state.modelLabel,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        QiIcon(
-                            QiIcon.ChevronDown,
-                            size = 14.dp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                        )
+                    CircleButton(onClick = { onMenuOpenChange(true) }, size = 36.dp) {
+                        QiIcon(QiIcon.Plus, size = 18.dp, color = MaterialTheme.colorScheme.onSurface)
                     }
 
                     Spacer(Modifier.width(8.dp))
 
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (fieldState.text.isEmpty()) {
+                            Text(
+                                "输入消息…",
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        BasicTextField(
+                            state = fieldState,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 120.dp),
+                            textStyle = LocalTextStyle.current.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                            lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(
+                                minHeightInLines = 1,
+                                maxHeightInLines = 6,
+                            ),
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
                     if (state.isRunning) {
                         // 暂停：保留已生成内容，在轮次边界停住
-                        CircleButton(onClick = onTogglePause) {
+                        CircleButton(onClick = onTogglePause, size = 36.dp) {
                             QiIcon(
                                 if (state.paused) QiIcon.Play else QiIcon.Pause,
                                 size = 15.dp,
@@ -3369,8 +3681,8 @@ private fun Composer(
                     // 跑着且没输入时，这里就是「停止」——不让人对着转圈猜怎么打断
                     val canStop = state.isRunning && !canSend
                     Surface(
-                        color = if (canSend) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.secondaryContainer,
+                        color = if (canSend) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape,
                         modifier = Modifier
                             .size(36.dp)
@@ -3399,7 +3711,7 @@ private fun Composer(
                                 else -> QiIcon(
                                     QiIcon.ArrowUp,
                                     size = 19.dp,
-                                    color = if (canSend) MaterialTheme.colorScheme.onPrimary
+                                    color = if (canSend) MaterialTheme.colorScheme.surface
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                     stroke = 2.dp,
                                 )
@@ -3408,35 +3720,26 @@ private fun Composer(
                     }
                 }
             }
-
-        // 锚点就是这个 Box：面板贴在输入卡片上方，不会盖住输入框
-        ComposerMenuPopup(
-            expanded = menuOpen,
-            skills = state.skills.filter { it.enabled },
-            onPick = { action ->
-                menuOpen = false
-                onMenuPick(action)
-            },
-            onSkill = { skill ->
-                menuOpen = false
-                onSkill(skill)
-            },
-            onDismiss = { menuOpen = false },
-        )
     }
 }
 
-/** 待发送附件与计划模式 / 目标。横向滚动，多了也不撑高输入框。 */
+/** 待发送附件、引用与计划模式 / 目标。横向滚动，多了也不撑高输入框。 */
 @Composable
 private fun ComposerChips(
     state: ChatUiState,
     onRemoveAttachment: (String) -> Unit,
+    onClearQuote: () -> Unit,
+    onClearConversationQuote: () -> Unit,
     onClearPlan: () -> Unit,
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
 ) {
     val goal = state.goal
-    if (state.attachments.isEmpty() && !state.planMode && goal == null) return
+    val quote = state.quote
+    val conversationQuote = state.conversationQuote
+    if (state.attachments.isEmpty() && quote == null && conversationQuote == null &&
+        !state.planMode && goal == null
+    ) return
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3448,6 +3751,15 @@ private fun ComposerChips(
     ) {
         state.attachments.forEach { attachment ->
             AttachmentChip(attachment = attachment, onRemove = { onRemoveAttachment(attachment.id) })
+        }
+        if (quote != null) {
+            ComposerChip(label = "引用：${quote.text}", onRemove = onClearQuote)
+        }
+        if (conversationQuote != null) {
+            ComposerChip(
+                label = "引用对话：${conversationQuote.title}",
+                onRemove = onClearConversationQuote,
+            )
         }
         if (state.planMode) {
             ComposerChip(label = "计划模式", onRemove = onClearPlan)

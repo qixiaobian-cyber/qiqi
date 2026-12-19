@@ -32,7 +32,7 @@ enum class QiIcon {
     Speaker, Bell, Battery, Bolt, Gear, Clock,
     Sparkle, Robot, Mask, Cloud, Grid, Folder, Document, Upload, Keyboard, Music,
     Refresh, Flag, Copy, Share, More, Target, Shield, Mic, Image, Camera,
-    Circle, CircleHalf, Info, Layers, Heart, Chart, Chat, Palette, Branch,
+    Circle, CircleHalf, Info, Eye, Layers, Heart, Chart, Chat, Palette, Branch,
     MoreVertical,
 }
 
@@ -275,6 +275,17 @@ fun QiIcon(
                 ring(12f, 14f, 3.6f)
             }
             QiIcon.Circle -> ring(12f, 12f, 8f)
+            QiIcon.Eye -> {
+                val eye = Path().apply {
+                    moveTo(2.5f * u, 12f * u)
+                    cubicTo(5.1f * u, 7.8f * u, 8.2f * u, 5.7f * u, 12f * u, 5.7f * u)
+                    cubicTo(15.8f * u, 5.7f * u, 18.9f * u, 7.8f * u, 21.5f * u, 12f * u)
+                    cubicTo(18.9f * u, 16.2f * u, 15.8f * u, 18.3f * u, 12f * u, 18.3f * u)
+                    cubicTo(8.2f * u, 18.3f * u, 5.1f * u, 16.2f * u, 2.5f * u, 12f * u)
+                }
+                drawPath(eye, c, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                ring(12f, 12f, 3.1f)
+            }
             QiIcon.Info -> {
                 ring(12f, 12f, 8.5f)
                 line(12f, 11f, 12f, 16.5f)

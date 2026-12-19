@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.ui.theme.AppRadius
+import com.qiqi.agent.ui.theme.cardBorderStroke
 import com.qiqi.agent.provider.ProviderProfile
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,42 +70,24 @@ fun ProviderListScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        QiIcon(QiIcon.Back, size = 18.dp)
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "AI 供应商",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
+            Box(modifier = Modifier.statusBarsPadding()) {
+                BotHubPageHeader(
+                    title = "模型服务",
+                    onBack = onBack,
+                    action = {
+                        Surface(
+                            onClick = onAdd,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            contentColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                QiIcon(QiIcon.Plus, size = 20.dp)
+                            }
+                        }
+                    },
                 )
-                Surface(
-                    onClick = onAdd,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        QiIcon(QiIcon.Plus, size = 20.dp)
-                    }
-                }
             }
         },
     ) { padding ->
@@ -157,6 +140,7 @@ private fun ProviderCard(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadius.Large),
         color = MaterialTheme.colorScheme.surface,
+        border = cardBorderStroke(),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

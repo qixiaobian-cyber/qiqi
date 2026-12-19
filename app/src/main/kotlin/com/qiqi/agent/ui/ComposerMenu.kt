@@ -1,12 +1,27 @@
 package com.qiqi.agent.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -15,10 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,92 +47,301 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import com.qiqi.agent.mcp.McpServerConfig
 import com.qiqi.agent.skill.Skill
-import com.qiqi.agent.ui.theme.AppElevation
 import com.qiqi.agent.ui.theme.AppRadius
-import com.qiqi.agent.ui.theme.liquidGlass
+import com.qiqi.agent.ui.theme.glassPane
+import dev.chrisbanes.haze.HazeState
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** 输入栏「+」菜单里的条目。 */
 internal enum class ComposerAction(val label: String) {
-    CAMERA("摄像头"),
+    CAMERA("拍照"),
     PHOTO("照片"),
     FILE("文件"),
+    QUOTE("引用对话"),
     SKILLS("技能"),
-    PLAN("Plan 模式"),
-    GOAL("目标"),
+    APPS("应用"),
 }
 
 /**
- * 「+」菜单。浮在输入卡片上方，锚点是包住整个 Composer 的那个 Box，
- * 所以这个 Composable 必须直接放在那个 Box 里。
+ * 「+」菜单。用页面内覆盖层而不是 Popup：Popup 是独立窗口，拿不到后面的聊天内容，
+ * 做不了背景模糊。这里跟聊天区共享同一个 HazeState，面板才能透出模糊后的消息。
  */
 @Composable
-internal fun ComposerMenuPopup(
+internal fun ComposerMenuOverlay(
+    hazeState: HazeState,
     expanded: Boolean,
+    apps: List<McpServerConfig>,
     skills: List<Skill>,
     onPick: (ComposerAction) -> Unit,
+    onApp: (McpServerConfig) -> Unit,
     onSkill: (Skill) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!expanded) return
-    val density = LocalDensity.current
-    val gap = with(density) { 10.dp.roundToPx() }
-    val leftInset = with(density) { 28.dp.roundToPx() }
-    Popup(
-        popupPositionProvider = AboveAnchorPosition(gap = gap, leftInset = leftInset),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
     ) {
-        ComposerMenu(skills = skills, onPick = onPick, onSkill = onSkill)
+        ComposerMenu(
+            hazeState = hazeState,
+            apps = apps,
+            skills = skills,
+            onPick = onPick,
+            onApp = onApp,
+            onSkill = onSkill,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 16.dp, bottom = 6.dp),
+        )
     }
 }
 
-/** 一级菜单与「技能」二级列表共用同一块面板，点「技能」是展开而不是跳页。 */
+/** 一级菜单与「应用」/「技能」二级列表共用同一块面板，点开是展开而不是跳页。 */
 @Composable
 private fun ComposerMenu(
+    hazeState: HazeState,
+    apps: List<McpServerConfig>,
     skills: List<Skill>,
     onPick: (ComposerAction) -> Unit,
+    onApp: (McpServerConfig) -> Unit,
     onSkill: (Skill) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var showSkills by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf(SubPanel.NONE) }
+    // 长按功能项后继续往菜单外拖时，面板小幅跟手（橡皮筋），松手弹回
+    var panelOffset by remember { mutableStateOf(Offset.Zero) }
+    val animatedPanelOffset by animateOffsetAsState(
+        targetValue = panelOffset,
+        animationSpec = if (panelOffset == Offset.Zero)
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+        else snap(),
+        label = "composer-menu-panel-offset",
+    )
     Column(
-        modifier = Modifier
-            .width(236.dp)
-            .liquidGlass(corner = AppRadius.XLarge, alpha = 0.9f, elevation = 16.dp),
+        modifier = modifier
+            .offset { IntOffset(animatedPanelOffset.x.roundToInt(), animatedPanelOffset.y.roundToInt()) }
+            .width(156.dp)
+            .glassPane(
+                hazeState = hazeState,
+                corner = AppRadius.Medium,
+                tintAlpha = 0.66f,
+                blurRadius = 28.dp,
+                elevation = 16.dp,
+            )
+            // 面板内空白处吃掉点击，避免穿透到遮罩把菜单关掉
+            .pointerInput(Unit) { detectTapGestures { } },
     ) {
-        if (showSkills) {
-            SkillList(skills = skills, onBack = { showSkills = false }, onPick = onSkill)
-        } else {
-            Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                MenuRow(ComposerAction.CAMERA, onPick)
-                MenuRow(ComposerAction.PHOTO, onPick)
-                MenuRow(ComposerAction.FILE, onPick)
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                )
-                MenuRow(ComposerAction.SKILLS, onPick, chevron = true) {
-                    showSkills = true
+        when (panel) {
+            SubPanel.APPS -> AppList(apps = apps, onBack = { panel = SubPanel.NONE }, onPick = onApp)
+            SubPanel.SKILLS -> SkillList(skills = skills, onBack = { panel = SubPanel.NONE }, onPick = onSkill)
+            SubPanel.NONE -> FirstLevelMenu(
+                onPick = onPick,
+                onOpenSkills = { panel = SubPanel.SKILLS },
+                onOpenApps = { panel = SubPanel.APPS },
+                onPanelOffsetChange = { panelOffset = it },
+            )
+        }
+    }
+}
+
+/**
+ * 一级菜单：点一下触发；长按某一项出现灰色高光，高光随手指上下滑动，
+ * 松手触发高亮的那一项。条目位置固定，不调换。
+ */
+@Composable
+private fun FirstLevelMenu(
+    onPick: (ComposerAction) -> Unit,
+    onOpenSkills: () -> Unit,
+    onOpenApps: () -> Unit,
+    onPanelOffsetChange: (Offset) -> Unit,
+) {
+    val actions = ComposerAction.entries
+    val density = LocalDensity.current
+    // 每项实测高度（含分隔线），下标与 actions 对齐
+    val rowHeights = remember { FloatArray(actions.size) }
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    // 长按起点（菜单内坐标）与手指位移：x 判定是否滑出菜单，y 移动高光
+    var dragStart by remember { mutableStateOf(Offset.Zero) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var menuWidthPx by remember { mutableFloatStateOf(0f) }
+
+    fun heightOf(index: Int): Float =
+        rowHeights.getOrNull(index)?.takeIf { it > 0f } ?: with(density) { 46.dp.toPx() }
+
+    fun topOf(index: Int): Float {
+        var y = 0f
+        for (i in 0 until index) y += heightOf(i)
+        return y
+    }
+
+    fun totalHeight(): Float = actions.indices.sumOf { heightOf(it).toDouble() }.toFloat()
+
+    fun indexAt(y: Float): Int {
+        var acc = 0f
+        for (i in actions.indices) {
+            val h = heightOf(i)
+            if (y < acc + h) return i
+            acc += h
+        }
+        return actions.lastIndex
+    }
+
+    // 手指是否还在菜单范围内：滑到右侧/上下的空白处就视为出界，高光消失
+    fun insideMenu(): Boolean {
+        val fingerX = dragStart.x + dragOffset.x
+        val fingerY = dragStart.y + dragOffset.y
+        return fingerX in 0f..(if (menuWidthPx > 0f) menuWidthPx else Float.MAX_VALUE) &&
+            fingerY in 0f..totalHeight()
+    }
+
+    // 高光条顶部：跟随手指，夹在面板内
+    fun highlightTop(): Float {
+        if (dragIndex < 0) return 0f
+        val h = heightOf(dragIndex)
+        val maxTop = (totalHeight() - h).coerceAtLeast(0f)
+        return (topOf(dragIndex) + dragOffset.y).coerceIn(0f, maxTop)
+    }
+
+    fun highlightedIndex(): Int {
+        if (dragIndex < 0 || !insideMenu()) return -1
+        return indexAt(highlightTop() + heightOf(dragIndex) / 2f)
+    }
+
+    fun trigger(index: Int) {
+        val action = actions.getOrNull(index) ?: return
+        when (action) {
+            ComposerAction.SKILLS -> onOpenSkills()
+            ComposerAction.APPS -> onOpenApps()
+            else -> onPick(action)
+        }
+    }
+
+    val highlightIndex = highlightedIndex()
+
+    Box(
+        modifier = Modifier
+            .padding(vertical = 8.dp)
+            .onSizeChanged { menuWidthPx = it.width.toFloat() },
+    ) {
+        // 高光垫在文字下面，只在长按拖动期间出现
+        if (highlightIndex >= 0) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, highlightTop().roundToInt()) }
+                    .padding(horizontal = 6.dp)
+                    .fillMaxWidth()
+                    .height(with(density) { heightOf(dragIndex).toDp() })
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                        RoundedCornerShape(AppRadius.Small),
+                    ),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // 点击与长按滑动选择放在同一个手势循环里：clickable 会先消费 down，
+                // 拆成两个 pointerInput 时父层的长按永远等不到
+                .pointerInput(actions) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        // 消费 down：否则遮罩的 detectTapGestures 也会收到这次点击并关掉菜单
+                        down.consume()
+                        val startIndex = indexAt(down.position.y)
+                        val longPress = awaitLongPressOrCancellation(down.id)
+                        if (longPress != null) {
+                            dragIndex = startIndex
+                            dragStart = longPress.position
+                            dragOffset = Offset.Zero
+                            val maxPull = with(density) { 10.dp.toPx() }
+                            var released = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    released = true
+                                    break
+                                }
+                                dragOffset += Offset(change.positionChange().x, change.positionChange().y)
+                                change.consume()
+                                // 拖到菜单外：高光消失，面板小幅跟手，像橡皮筋
+                                val fingerX = dragStart.x + dragOffset.x
+                                val fingerY = dragStart.y + dragOffset.y
+                                val overX = when {
+                                    fingerX < 0f -> fingerX
+                                    menuWidthPx > 0f && fingerX > menuWidthPx -> fingerX - menuWidthPx
+                                    else -> 0f
+                                }
+                                val overY = when {
+                                    fingerY < 0f -> fingerY
+                                    fingerY > totalHeight() -> fingerY - totalHeight()
+                                    else -> 0f
+                                }
+                                onPanelOffsetChange(
+                                    Offset(
+                                        (overX * 0.3f).coerceIn(-maxPull, maxPull),
+                                        (overY * 0.3f).coerceIn(-maxPull, maxPull),
+                                    ),
+                                )
+                            }
+                            val target = if (released) highlightedIndex() else -1
+                            dragIndex = -1
+                            dragOffset = Offset.Zero
+                            onPanelOffsetChange(Offset.Zero)
+                            if (target >= 0) trigger(target)
+                        } else {
+                            // 没有进入长按：原地抬起才算点击，滑动超过 touchSlop 当取消
+                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                            val moved = up != null &&
+                                (up.position - down.position).getDistance() > viewConfiguration.touchSlop
+                            if (up != null && up.changedToUpIgnoreConsumed() && !moved) trigger(startIndex)
+                        }
+                    }
+                },
+        ) {
+            actions.forEachIndexed { index, action ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { if (it.height > 0) rowHeights[index] = it.height.toFloat() },
+                ) {
+                    MenuRow(
+                        action = action,
+                        chevron = action == ComposerAction.SKILLS || action == ComposerAction.APPS,
+                    )
+                    if (index != actions.lastIndex) MenuDivider()
                 }
-                MenuRow(ComposerAction.PLAN, onPick)
-                MenuRow(ComposerAction.GOAL, onPick)
             }
         }
     }
+}
+
+private enum class SubPanel { NONE, SKILLS, APPS }
+
+/** 分隔线从左侧图标右侧开始，与文字左边缘对齐。 */
+@Composable
+private fun MenuDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        modifier = Modifier.padding(start = 46.dp, end = 14.dp),
+    )
 }
 
 /** 技能二级列表：头部是返回一级菜单的标题行，下面是可滚动的技能名。 */
@@ -131,11 +356,11 @@ private fun SkillList(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onBack)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MenuIcon(ComposerAction.SKILLS, tint = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = ComposerAction.SKILLS.label,
                 fontSize = 15.sp,
@@ -146,14 +371,14 @@ private fun SkillList(
             QiIcon(QiIcon.ChevronDown, size = 14.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         if (skills.isEmpty()) {
             Text(
                 text = "还没有可用的技能",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
             )
         } else {
             Column(
@@ -167,13 +392,80 @@ private fun SkillList(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onPick(skill) }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MenuIcon(ComposerAction.SKILLS, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(12.dp))
                         Text(
                             text = skill.name,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 应用二级列表：列出已添加的 MCP 服务器，点一个就往输入框里写使用提示。 */
+@Composable
+private fun AppList(
+    apps: List<McpServerConfig>,
+    onBack: () -> Unit,
+    onPick: (McpServerConfig) -> Unit,
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onBack)
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MenuIcon(ComposerAction.APPS, tint = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = ComposerAction.APPS.label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(4.dp))
+            QiIcon(QiIcon.ChevronDown, size = 14.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+        if (apps.isEmpty()) {
+            Text(
+                text = "还没有添加 MCP 服务器",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 264.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+            ) {
+                apps.forEach { app ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(app) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MenuIcon(ComposerAction.APPS, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = app.name,
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -189,19 +481,16 @@ private fun SkillList(
 @Composable
 private fun MenuRow(
     action: ComposerAction,
-    onPick: (ComposerAction) -> Unit,
     chevron: Boolean = false,
-    onClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { if (onClick != null) onClick() else onPick(action) }
-            .padding(horizontal = 18.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MenuIcon(action, tint = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Text(
             text = action.label,
             fontSize = 15.sp,
@@ -210,7 +499,7 @@ private fun MenuRow(
             modifier = Modifier.weight(1f),
         )
         if (chevron) {
-            QiIcon(QiIcon.ChevronRight, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            QiIcon(QiIcon.ChevronRight, size = 14.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -277,7 +566,28 @@ private fun MenuIcon(action: ComposerAction, tint: Color) {
                 segment(0.40f, 0.70f, 0.70f, 0.70f)
             }
 
+            ComposerAction.QUOTE -> {
+                // 气泡：圆角矩形 + 左下角小尾巴
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.08f, h * 0.12f),
+                    size = Size(w * 0.84f, h * 0.66f),
+                    cornerRadius = CornerRadius(w * 0.24f),
+                    style = line,
+                )
+                val tail = Path().apply {
+                    moveTo(w * 0.30f, h * 0.78f)
+                    lineTo(w * 0.24f, h * 0.94f)
+                    lineTo(w * 0.48f, h * 0.78f)
+                }
+                drawPath(tail, tint, style = line)
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.32f, h * 0.45f))
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.45f))
+                drawCircle(tint, radius = w * 0.045f, center = Offset(w * 0.68f, h * 0.45f))
+            }
+
             ComposerAction.SKILLS -> {
+                // 卷轴 + 星：技能就是「一张带星标的说明」
                 drawDocument(tint, line, w, h)
                 drawStar(
                     tint = tint,
@@ -287,27 +597,22 @@ private fun MenuIcon(action: ComposerAction, tint: Color) {
                 )
             }
 
-            ComposerAction.PLAN -> {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(w * 0.08f, h * 0.10f),
-                    size = Size(w * 0.34f, h * 0.26f),
-                    cornerRadius = CornerRadius(w * 0.07f),
-                    style = line,
-                )
-                segment(0.15f, 0.23f, 0.21f, 0.29f)
-                segment(0.21f, 0.29f, 0.35f, 0.17f)
-                segment(0.54f, 0.23f, 0.92f, 0.23f)
-                drawCircle(tint, radius = w * 0.05f, center = Offset(w * 0.25f, h * 0.55f))
-                segment(0.54f, 0.55f, 0.92f, 0.55f)
-                drawCircle(tint, radius = w * 0.05f, center = Offset(w * 0.25f, h * 0.83f))
-                segment(0.54f, 0.83f, 0.92f, 0.83f)
-            }
-
-            ComposerAction.GOAL -> {
-                drawCircle(tint, radius = w * 0.42f, center = Offset(w * 0.5f, h * 0.5f), style = line)
-                drawCircle(tint, radius = w * 0.24f, center = Offset(w * 0.5f, h * 0.5f), style = line)
-                drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.5f, h * 0.5f))
+            ComposerAction.APPS -> {
+                // 四宫格
+                val cell = w * 0.30f
+                val gap = w * 0.14f
+                val start = (w - cell * 2 - gap) / 2
+                listOf(0f, cell + gap).forEach { dx ->
+                    listOf(0f, cell + gap).forEach { dy ->
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(start + dx, start + dy),
+                            size = Size(cell, cell),
+                            cornerRadius = CornerRadius(w * 0.06f),
+                            style = line,
+                        )
+                    }
+                }
             }
         }
     }
@@ -348,22 +653,4 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStar(
     }
     star.close()
     drawPath(star, tint, style = stroke)
-}
-
-/** 把面板贴在锚点上方：左边缘对齐输入卡片里的「+」，再留一点缝。 */
-private class AboveAnchorPosition(
-    private val gap: Int,
-    private val leftInset: Int,
-) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
-        val x = (anchorBounds.left + leftInset).coerceIn(0, maxX)
-        val y = (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(0)
-        return IntOffset(x, y)
-    }
 }

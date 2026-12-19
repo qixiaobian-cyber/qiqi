@@ -142,6 +142,8 @@ data class UiMessage(
     val step: String = "",
     /** 群聊里这条助手消息是哪个 Bot 说的。 */
     val author: String? = null,
+    /** 这条用户消息引用的原文（「说话人：内容」），仅用于展示。 */
+    val quote: String? = null,
 ) {
     /** 收起时显示的一行摘要：取参数里最有信息量的一个字段。 */
     val argumentSummary: String
@@ -188,6 +190,29 @@ private fun summarizeArguments(raw: String): String {
     }
     return raw.take(60)
 }
+
+/** 输入栏引用的一条消息。 */
+data class QuoteRef(
+    val messageId: String,
+    val speaker: String,
+    val text: String,
+)
+
+/** 引用对话：引用的是另一条会话，发送时带上它的标题与最近几轮正文。 */
+data class ConversationRef(
+    val sessionId: String,
+    val title: String,
+    /** 发给模型的摘要正文；空串表示会话里没有可用正文。 */
+    val digest: String,
+)
+
+/** 引用对话选择面板里的一行：标题 + 最近一句预览。 */
+data class QuoteConversation(
+    val sessionId: String,
+    val title: String,
+    val preview: String,
+    val updatedAt: Long,
+)
 
 /** 一条搜索结果：命中的会话与内容片段。 */
 data class SearchResult(
@@ -316,6 +341,14 @@ data class ChatUiState(
     val input: String = "",
     /** 待发送附件。发送后清空，文件本身留在工作区。 */
     val attachments: List<PendingAttachment> = emptyList(),
+    /** 正在引用的对话；发送时附在正文前并显示在气泡里。 */
+    val quote: QuoteRef? = null,
+    /** 正在引用的另一条对话（「引用对话」菜单项）。 */
+    val conversationQuote: ConversationRef? = null,
+    /** 引用对话选择面板里可选的会话列表。 */
+    val quoteConversations: List<QuoteConversation> = emptyList(),
+    /** 引用对话选择面板是否打开。 */
+    val quotePickerOpen: Boolean = false,
     /** 计划模式：只做只读调研，不给写类工具。 */
     val planMode: Boolean = false,
     /** 本会话目标，非空时写进系统提示。 */
@@ -397,6 +430,16 @@ data class ChatUiState(
     /** 云端 IM：Telegram 由服务器长轮询托管，手机不用开着。 */
     val cloudImOn: Boolean = false,
     val cloudImMessage: String? = null,
+    /** 首次启动的账号页：未跳过且未登录时为 true。 */
+    val showWelcome: Boolean = false,
+    /** 账号页的错误提示。 */
+    val welcomeMessage: String? = null,
+    /** 验证码是否已发出，用于在界面上提示。 */
+    val codeSent: Boolean = false,
+    /** 七站的额度与状态，登录后才有。 */
+    val qizhanQuota: Long = 0,
+    val qizhanUsedQuota: Long = 0,
+    val qizhanMessage: String? = null,
     /** 记忆图谱的节点与连线。 */
     val memoryGraph: com.qiqi.agent.memory.MemoryGraphData? = null,
     /** 图谱上被点中的节点 id。 */
@@ -622,6 +665,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val favoritesStore = com.qiqi.agent.data.FavoritesStore(app)
     private val backupManager = com.qiqi.agent.data.BackupManager(app)
     private val cloudSync = com.qiqi.agent.data.CloudSyncClient(app)
+    /** 账号页只出现一次：跳过或登录后写盘，之后不再拦。 */
+    private val welcomePrefs = app.getSharedPreferences("qiqi_welcome", android.content.Context.MODE_PRIVATE)
     /** 分层记忆：对话 / Bot / 群 / 全局各一个文件，默认开启。 */
     private val memoryEngine = com.qiqi.agent.memory.MemoryEngine(
         File(app.filesDir, "memory-engine"),
@@ -729,8 +774,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 favorites = favoritesStore.load(),
                 toolCount = countTools(),
                 search = searchStore.load(),
+                cloudAccount = cloudSync.account(),
+                showWelcome = !welcomePrefs.getBoolean(KEY_WELCOME_DONE, false) &&
+                    cloudSync.account() == null,
             )
         }
+        // 已登录就静默同步一次七站，保证启动后额度与令牌是最新的
+        if (cloudSync.account() != null) syncQizhanProvider()
         DreamScheduler.sync(getApplication(), generalStore.load().dreamEnabled)
         // IM 接入靠前台服务常驻，进程被杀后不会自己回来；每次启动按开关重新拉起。
         // 包在 runCatching 里：后台被系统拉起时不允许启动前台服务，不能因此崩掉
@@ -1357,6 +1407,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** 二维码过期后最多自动换几张，超过就让用户自己决定。 */
         const val MAX_WECHAT_QR_REFRESH = 3
+
+        /** 账号页只出现一次。 */
+        const val KEY_WELCOME_DONE = "done"
     }
 
     fun openSessions() = _state.update { it.copy(stack = listOf(Screen.Chat)) }
@@ -1433,6 +1486,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(sessionMenuOpen = false) }
         push(Screen.Settings)
     }
+
+    fun openAccountCenter() {
+        push(Screen.AccountCenter)
+        refreshCloudMeta()
+    }
+
+    fun openProfileInfo() = push(Screen.ProfileInfo)
+
+    fun openPetSettings() = push(Screen.Pet)
 
     fun openSessionMenu() = _state.update { it.copy(sessionMenuOpen = true) }
 
@@ -1785,6 +1847,97 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 云端同步 ----------
 
+    // ---------- 首次启动的账号页 ----------
+
+    /** 「先不登录」：只标记不再拦，账号仍可在设置里补登。 */
+    fun skipWelcome() {
+        welcomePrefs.edit().putBoolean(KEY_WELCOME_DONE, true).apply()
+        _state.update { it.copy(showWelcome = false, welcomeMessage = null) }
+    }
+
+    /** 请求验证码：验证码由七站发出，七七这边只是转发。 */
+    fun sendCloudCode(email: String) {
+        if (email.isBlank()) {
+            _state.update { it.copy(welcomeMessage = "先填邮箱", cloudMessage = "先填邮箱") }
+            return
+        }
+        _state.update { it.copy(cloudBusy = true, welcomeMessage = null) }
+        viewModelScope.launch {
+            val result = cloudSync.sendCode(email)
+            result.fold(
+                onSuccess = {
+                    _state.update {
+                        it.copy(
+                            cloudBusy = false,
+                            welcomeMessage = "验证码已发到 $email",
+                            codeSent = true,
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _state.update {
+                        it.copy(cloudBusy = false, welcomeMessage = error.message ?: "发送失败")
+                    }
+                },
+            )
+        }
+    }
+
+    /** 绑定已有七站账号：不发验证码，用七站的用户名密码登录。 */
+    fun welcomeLinkQizhan(email: String, password: String, qzUser: String, qzPass: String) {
+        _state.update { it.copy(cloudBusy = true, welcomeMessage = null) }
+        viewModelScope.launch {
+            val result = cloudSync.linkQizhan(email, password, qzUser, qzPass)
+            result.fold(
+                onSuccess = { account ->
+                    welcomePrefs.edit().putBoolean(KEY_WELCOME_DONE, true).apply()
+                    _state.update {
+                        it.copy(
+                            cloudBusy = false,
+                            cloudAccount = account,
+                            showWelcome = false,
+                            welcomeMessage = null,
+                        )
+                    }
+                    refreshCloudMeta()
+                },
+                onFailure = { error ->
+                    _state.update {
+                        it.copy(cloudBusy = false, welcomeMessage = error.message ?: "绑定失败")
+                    }
+                },
+            )
+        }
+    }
+
+    /** 账号页的登录/注册：成功后直接进主界面。 */
+    fun welcomeAuth(register: Boolean, email: String, password: String, code: String = "") {
+        _state.update { it.copy(cloudBusy = true, welcomeMessage = null) }
+        viewModelScope.launch {
+            val result = if (register) cloudSync.register(email, password, code)
+            else cloudSync.login(email, password)
+            result.fold(
+                onSuccess = { account ->
+                    welcomePrefs.edit().putBoolean(KEY_WELCOME_DONE, true).apply()
+                    _state.update {
+                        it.copy(
+                            cloudBusy = false,
+                            cloudAccount = account,
+                            showWelcome = false,
+                            welcomeMessage = null,
+                        )
+                    }
+                    refreshCloudMeta()
+                },
+                onFailure = { error ->
+                    _state.update {
+                        it.copy(cloudBusy = false, welcomeMessage = error.message ?: "登录失败")
+                    }
+                },
+            )
+        }
+    }
+
     fun openCloudSync() {
         _state.update {
             it.copy(
@@ -1806,14 +1959,52 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (cloudSync.account() == null) return
         viewModelScope.launch {
             val meta = cloudSync.meta().getOrNull()
-            _state.update { it.copy(cloudMeta = meta) }
+            val me = cloudSync.me().getOrNull()
+            _state.update {
+                it.copy(cloudMeta = meta, cloudAccount = me ?: it.cloudAccount)
+            }
+            syncQizhanProvider()
         }
     }
 
-    private fun cloudAuth(register: Boolean, email: String, password: String) {
+    /**
+     * 登录后把七站注入供应商列表。
+     *
+     * 首次调用服务端会在七站建号并签发令牌，之后只返回同一份。
+     * 失败不影响其他功能，只记一句提示——七站只是多一个可用供应商，不是必需品。
+     */
+    fun syncQizhanProvider() {
+        if (cloudSync.account() == null) return
+        viewModelScope.launch {
+            val result = cloudSync.qizhanCredentials()
+            result.fold(
+                onSuccess = { cred ->
+                    val next = com.qiqi.agent.data.QizhanProvider.inject(
+                        state = providerStore.load(),
+                        baseUrl = cred.baseUrl,
+                        apiKey = cred.apiKey,
+                        model = cred.model,
+                    )
+                    providerStore.save(next)
+                    _state.update {
+                        it.copy(
+                            providers = next,
+                            qizhanQuota = cred.quota,
+                            qizhanUsedQuota = cred.usedQuota,
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _state.update { it.copy(qizhanMessage = error.message) }
+                },
+            )
+        }
+    }
+
+    private fun cloudAuth(register: Boolean, email: String, password: String, code: String = "") {
         _state.update { it.copy(cloudBusy = true, cloudMessage = null) }
         viewModelScope.launch {
-            val result = if (register) cloudSync.register(email, password)
+            val result = if (register) cloudSync.register(email, password, code)
             else cloudSync.login(email, password)
             result.fold(
                 onSuccess = { account ->
@@ -1831,19 +2022,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cloudRegister(email: String, password: String) = cloudAuth(true, email, password)
+    fun cloudRegister(email: String, password: String, code: String) =
+        cloudAuth(true, email, password, code)
 
     fun cloudLogin(email: String, password: String) = cloudAuth(false, email, password)
 
     fun cloudLogout() {
         cloudSync.clear()
+        // 令牌已失效，把七站从列表里摘掉，否则会一直带着旧 Key 发请求
+        val next = com.qiqi.agent.data.QizhanProvider.remove(providerStore.load())
+        providerStore.save(next)
         _state.update {
-            it.copy(cloudAccount = null, cloudMeta = null, cloudMessage = "已退出登录")
+            it.copy(
+                cloudAccount = null,
+                cloudMeta = null,
+                cloudMessage = "已退出登录",
+                providers = next,
+                qizhanQuota = 0,
+                qizhanUsedQuota = 0,
+            )
         }
     }
 
     fun cloudPush() {
-        if (cloudSync.account() == null) return
+        if (cloudSync.account() == null) {
+            _state.update { it.copy(cloudMessage = "请先登录账号再使用云备份") }
+            return
+        }
         val options = com.qiqi.agent.data.BackupOptions(chat = true, files = true)
         _state.update { it.copy(cloudBusy = true, cloudMessage = null) }
         viewModelScope.launch {
@@ -1870,7 +2075,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cloudPull() {
-        if (cloudSync.account() == null) return
+        if (cloudSync.account() == null) {
+            _state.update { it.copy(cloudMessage = "请先登录账号再使用云备份") }
+            return
+        }
         _state.update { it.copy(cloudBusy = true, cloudMessage = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -3487,12 +3695,108 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateInput(text: String) = _state.update { it.copy(input = text) }
 
-    /** 输入栏「+」→ 技能：把技能写进输入框，让模型知道这一轮要用它。 */
+    /** 输入栏「+」→ 应用：把 MCP 服务器名写进输入框，让模型这一轮优先用它。 */
+    fun useApp(server: McpServerConfig) = _state.update {
+        val line = "请使用应用「${server.name}」"
+        val text = it.input.trimEnd()
+        it.copy(input = if (text.isEmpty()) line else "$text\n$line")
+    }
+
     fun useSkill(skill: Skill) = _state.update {
         val line = "请使用技能「${skill.name}」"
         val text = it.input.trimEnd()
         it.copy(input = if (text.isEmpty()) line else "$text\n$line")
     }
+
+    // ---------- 引用对话 ----------
+
+    /**
+     * 打开「引用对话」：列出除当前会话之外的其它会话（对应 BotHub 的对话选择面板）。
+     * 读正文在主线程外面做，只取最近几条消息生成预览。
+     */
+    fun openQuotePicker() {
+        _state.update { it.copy(quotePickerOpen = true, quoteConversations = emptyList()) }
+        viewModelScope.launch {
+            val currentId = _state.value.currentSessionId
+            val items = withContext(Dispatchers.IO) {
+                sessionStore.listSessions()
+                    .filter { it.id != currentId }
+                    .map { summary ->
+                        val loaded = sessionStore.load(summary.id)
+                        val last = loaded?.messages
+                            ?.lastOrNull { it.role == "user" || it.role == "assistant" }
+                        val preview = last?.parts
+                            ?.mapNotNull { it.text }
+                            ?.joinToString(" ")
+                            ?.trim()
+                            .orEmpty()
+                        QuoteConversation(
+                            sessionId = summary.id,
+                            title = summary.title.ifBlank { "未命名对话" },
+                            preview = preview.replace(Regex("\\s+"), " ").take(60),
+                            updatedAt = summary.updatedAt,
+                        )
+                    }
+            }
+            _state.update { it.copy(quoteConversations = items) }
+        }
+    }
+
+    fun closeQuotePicker() = _state.update { it.copy(quotePickerOpen = false) }
+
+    /** 选中一条会话作为引用：把它的最近几轮对话拼成摘要，发送时带给模型。 */
+    fun pickQuoteConversation(sessionId: String) {
+        viewModelScope.launch {
+            val session = withContext(Dispatchers.IO) { sessionStore.load(sessionId) }
+            if (session == null) {
+                _state.update { it.copy(quotePickerOpen = false, toast = "原对话已删除" ) }
+                return@launch
+            }
+            val lines = session.messages
+                .filter { it.role == "user" || it.role == "assistant" }
+                .mapNotNull { message ->
+                    val text = message.parts.mapNotNull { it.text }.joinToString("\n").trim()
+                    if (text.isEmpty()) return@mapNotNull null
+                    val who = if (message.role == "user") "我" else (message.author ?: "助手")
+                    "$who：$text"
+                }
+                .takeLast(20)
+            val digest = lines.joinToString("\n").take(4000)
+            _state.update {
+                it.copy(
+                    conversationQuote = ConversationRef(
+                        sessionId = session.id,
+                        title = session.title.ifBlank { "未命名对话" },
+                        digest = digest,
+                    ),
+                    quotePickerOpen = false,
+                )
+            }
+        }
+    }
+
+    fun clearConversationQuote() = _state.update { it.copy(conversationQuote = null) }
+
+    /** 选中一条消息作为引用；只收有正文的用户/助手消息。 */
+    fun pickQuote(messageId: String) {
+        val state = _state.value
+        val message = state.messages.firstOrNull { it.id == messageId } ?: return
+        val speaker = when (message.role) {
+            UiMessage.Role.USER -> state.profile.displayName.ifBlank { "我" }
+            UiMessage.Role.ASSISTANT -> message.author
+                ?.let { id -> state.bots.firstOrNull { it.id == id }?.name }
+                ?: state.activeBot?.name
+                ?: "助手"
+            else -> return
+        }
+        val text = message.text.trim()
+        if (text.isEmpty()) return
+        _state.update {
+            it.copy(quote = QuoteRef(message.id, speaker, text), quotePickerOpen = false)
+        }
+    }
+
+    fun clearQuote() = _state.update { it.copy(quote = null) }
 
     // ---------- 输入栏附件与计划 / 目标 ----------
 
@@ -3509,6 +3813,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelCameraPicking() = _state.update { it.copy(cameraPicking = false) }
 
     fun attachPhoto(uri: Uri) = attach(uri, "图片读取失败")
+
+    /** Photo Picker 多选：逐张导入，失败的跳过，成功后一次性入队。 */
+    fun attachPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                uris.mapNotNull { ComposerAttachments.import(getApplication(), it) }
+            }
+            if (imported.isEmpty()) {
+                _state.update { it.copy(toast = "图片读取失败") }
+                return@launch
+            }
+            _state.update { it.copy(attachments = it.attachments + imported) }
+        }
+    }
 
     fun attachFile(uri: Uri) = attach(uri, "文件读取失败")
 
@@ -3570,6 +3889,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 input = "",
                 error = null,
                 attachments = emptyList(),
+                quote = null,
+                conversationQuote = null,
+                quotePickerOpen = false,
                 planMode = false,
                 goal = null,
                 tempChat = false,
@@ -3621,6 +3943,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 summaryUpTo = session.summaryUpTo,
                 compressing = false,
                 attachments = emptyList(),
+                quote = null,
+                conversationQuote = null,
+                quotePickerOpen = false,
                 messages = visible.map { stored ->
                     UiMessage(
                         role = when (stored.role) {
@@ -3642,6 +3967,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         reasoningMs = stored.reasoningMs,
                         images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
                         author = stored.author,
+                        quote = stored.quote,
                     )
                 },
                 error = null,
@@ -3988,7 +4314,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 应用身份 ----------
 
+    /** 名字与头像跟随账号：未登录时只提示，不打开编辑。 */
     fun openProfileEditor() {
+        if (_state.value.cloudAccount == null) {
+            _state.update { it.copy(toast = "登录账号后才能修改名字与头像") }
+            return
+        }
         _state.update { it.copy(profileEditing = true) }
     }
 
@@ -4008,6 +4339,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 请求选应用头像图。由 Activity 监听到标志后拉起系统选择器。 */
     fun pickProfileAvatar() {
+        if (_state.value.cloudAccount == null) {
+            _state.update { it.copy(profileAvatarError = "登录账号后才能设置头像") }
+            return
+        }
         _state.update { it.copy(profileAvatarPicking = true) }
     }
 
@@ -4711,6 +5046,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 打开编辑面板：传 null 表示新增。 */
     fun startEditProvider(id: String? = null) {
+        // 内置七站不允许改：地址与令牌由登录接口下发，改了下次登录也会被覆盖
+        if (com.qiqi.agent.data.QizhanProvider.isBuiltin(id)) {
+            _state.update { it.copy(toast = "七站是内置供应商，登录账号后自动配置") }
+            return
+        }
         val existing = id?.let { pid -> _state.value.providers.profiles.firstOrNull { it.id == pid } }
         val draft = if (existing != null) {
             ProviderDraft(
@@ -4932,6 +5272,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val pending = _state.value.attachments
         // 只有图片、没有文字也能发：拍照后直接发是常见动作
         if (text.isEmpty() && pending.isEmpty()) return
+        val quote = _state.value.quote
+        val conversationQuote = _state.value.conversationQuote
 
         // 用户开口了：主动消息的递增链归零，下一条重新从最短间隔开始算
         runCatching {
@@ -4966,19 +5308,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .filterNot { it.isImage && it.dataUrl != null }
             .joinToString("\n") { "（附件：${it.name} → ${it.path}）" }
         val body = listOf(text, fileNote).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val quoteNote = quote?.let { "（引用${it.speaker}：${it.text.take(2000)}）" }
+        val conversationNote = conversationQuote?.let {
+            "（引用对话「${it.title}」的最近内容：\n${it.digest}）"
+        }
+        val modelBody = listOfNotNull(conversationNote, quoteNote, body.ifEmpty { null })
+            .joinToString("\n\n")
 
         // 发之前先估一下这轮会不会装满：装满了上游会默默截掉最早的内容，
         // 用户完全无感。宁可停下来问一句。
         if (!skipContextGuard && _state.value.general.contextGuard) {
             val usage = buildContextUsage(_state.value.contextUsage?.toolTokens ?: 0)
-            val incoming = estimateTokens(body)
+            val incoming = estimateTokens(modelBody)
             if (usage.window > 0 && usage.used + incoming > usage.window) {
                 _state.update {
                     it.copy(
                         contextGuard = ContextGuardInfo(
                             used = usage.used + incoming,
                             window = usage.window,
-                            message = body,
+                            message = modelBody,
                         ),
                     )
                 }
@@ -4994,16 +5342,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 error = null,
                 paused = false,
                 attachments = emptyList(),
+                quote = null,
+                conversationQuote = null,
+                quotePickerOpen = false,
                 messages = it.messages + UiMessage(
                     role = UiMessage.Role.USER,
                     text = body,
                     images = images,
+                    quote = quote?.let { "${it.speaker}：${it.text}" }
+                        ?: conversationQuote?.let { "对话「${it.title}」" },
                 ),
             )
         }
         history += Message.User(
             buildList {
-                if (body.isNotEmpty()) add(ContentPart.Text(body))
+                if (modelBody.isNotEmpty()) add(ContentPart.Text(modelBody))
                 images.forEach { add(ContentPart.Image(it)) }
             },
         )
@@ -5012,7 +5365,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         if (runJob?.isActive == true) {
             // 告诉旧轮停下来，不把新消息塞进它的 steering 队列
-            pendingResend = body
+            pendingResend = modelBody
             currentLoop?.abort()
             runJob?.cancel()
             runJob = null
@@ -5690,6 +6043,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 toolArguments = view.toolArguments,
                 reasoning = view.reasoning,
                 reasoningMs = view.reasoningMs,
+                quote = view.quote,
             )
         }
 

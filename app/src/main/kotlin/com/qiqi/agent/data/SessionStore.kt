@@ -56,6 +56,8 @@ data class StoredMessage(
     val reasoningMs: Long = 0,
     /** 群聊里这条助手消息是哪个 Bot 说的。 */
     val author: String? = null,
+    /** 用户消息引用的原文（「说话人：内容」）。 */
+    val quote: String? = null,
 )
 
 @Serializable

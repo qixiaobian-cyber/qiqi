@@ -60,18 +60,7 @@ fun ImScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.size(38.dp).plainClick(onBack),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    QiIcon(QiIcon.Back, size = 17.dp, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Text("IM 接入", fontWeight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
-        }
+        BotHubPageHeader(title = "IM 接入", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -186,10 +175,14 @@ private fun ImChannelRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        QiIcon(
-            QiIcon.ChevronRight,
-            size = 15.dp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(
+                    if (account?.enabled == true) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.outlineVariant,
+                    CircleShape,
+                ),
         )
     }
 }

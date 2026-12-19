@@ -10,8 +10,7 @@ import androidx.compose.ui.node.DrawModifierNode
 /**
  * 什么都不画的点击指示。
  *
- * 暖米色底上铺一层半透明灰的涟漪，看起来像蒙了脏东西；大片卡片上涟漪还会散成
- * 一片灰雾。全应用统一换成这个，点击只靠页面跳转与状态变化来体现。
+ * 全局点击不叠加涟漪，列表反馈由选中态、跳转和内容变化体现。
  */
 object NoIndication : IndicationNodeFactory {
 

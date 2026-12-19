@@ -22,6 +22,8 @@ enum class ThemeMode(val label: String) {
 enum class AccentPalette(val label: String, val lightPrimary: Long, val darkPrimary: Long) {
     /** 动态取色，Android 12+ 从壁纸取；低版本退回素白。 */
     DYNAMIC("动态配色", 0xFF111111, 0xFFEDEDED),
+    MONOCHROME("黑白", 0xFF1C1C1C, 0xFFF1F1F1),
+    COBALT("钴蓝", 0xFF3159D9, 0xFFA9BCFF),
     OLIVE("橄榄", 0xFF44563A, 0xFFA8B79A),
     PLAIN("素白", 0xFF111111, 0xFFEDEDED),
     SAKURA("暮樱", 0xFFC2185B, 0xFFF8BBD0),
@@ -70,7 +72,7 @@ enum class WidgetStyle(val label: String) {
 @Serializable
 data class AppearanceSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accent: AccentPalette = AccentPalette.OLIVE,
+    val accent: AccentPalette = AccentPalette.MONOCHROME,
     /** 聊天字号缩放，0.85 ~ 1.4。 */
     val fontScale: Float = 1.0f,
     val messageStyle: MessageStyle = MessageStyle.PLAIN,
@@ -100,31 +102,45 @@ class AppearanceStore(context: Context) {
     fun backgroundDir() = java.io.File(appContext.filesDir, "background").apply { mkdirs() }
 
     fun load(): AppearanceSettings {
-        val raw = prefs.getString(KEY, null) ?: return AppearanceSettings()
+        val raw = prefs.getString(KEY, null) ?: return AppearanceSettings().also {
+            prefs.edit()
+                .putBoolean(KEY_ACCENT_MIGRATED, true)
+                .putBoolean(KEY_COLD_THEME_MIGRATED, true)
+                .apply()
+        }
         return runCatching {
             json.decodeFromString(AppearanceSettings.serializer(), raw)
         }.getOrElse { AppearanceSettings() }.let { settings ->
-            // 存进去的值可能是旧版本或手改过的，越界的在这里夹回来
-            migrateAccent(
-                settings.copy(
-                    fontScale = settings.fontScale
-                        .coerceIn(AppearanceSettings.MIN_FONT_SCALE, AppearanceSettings.MAX_FONT_SCALE),
-                    backgroundDim = settings.backgroundDim.coerceIn(0f, 1f),
-                    backgroundBlur = settings.backgroundBlur.coerceIn(0f, AppearanceSettings.MAX_BLUR),
-                ),
-            )
+            settings.copy(
+                fontScale = settings.fontScale
+                    .coerceIn(AppearanceSettings.MIN_FONT_SCALE, AppearanceSettings.MAX_FONT_SCALE),
+                backgroundDim = settings.backgroundDim.coerceIn(0f, 1f),
+                backgroundBlur = settings.backgroundBlur.coerceIn(0f, AppearanceSettings.MAX_BLUR),
+            ).let(::migrateAccent)
         }
     }
 
-    /**
-     * 暖米色底上线后，纯黑强调色压在米色上发脏，旧默认值统一换成橄榄绿。
-     * 只跑一次，之后用户自己改的选择不再动。
-     */
     private fun migrateAccent(settings: AppearanceSettings): AppearanceSettings {
-        if (prefs.getBoolean(KEY_ACCENT_MIGRATED, false)) return settings
-        prefs.edit().putBoolean(KEY_ACCENT_MIGRATED, true).apply()
-        if (settings.accent != AccentPalette.PLAIN) return settings
-        return settings.copy(accent = AccentPalette.OLIVE).also(::save)
+        var migrated = settings
+        if (!prefs.getBoolean(KEY_ACCENT_MIGRATED, false)) {
+            prefs.edit().putBoolean(KEY_ACCENT_MIGRATED, true).apply()
+            if (migrated.accent == AccentPalette.PLAIN) {
+                migrated = migrated.copy(accent = AccentPalette.OLIVE)
+            }
+        }
+        if (!prefs.getBoolean(KEY_COLD_THEME_MIGRATED, false)) {
+            prefs.edit().putBoolean(KEY_COLD_THEME_MIGRATED, true).apply()
+            if (migrated.accent == AccentPalette.OLIVE) {
+                migrated = migrated.copy(accent = AccentPalette.COBALT)
+            }
+        }
+        if (!prefs.getBoolean(KEY_BOTHUB_THEME_MIGRATED, false)) {
+            prefs.edit().putBoolean(KEY_BOTHUB_THEME_MIGRATED, true).apply()
+            if (migrated.accent == AccentPalette.COBALT) {
+                migrated = migrated.copy(accent = AccentPalette.MONOCHROME)
+            }
+        }
+        return migrated.takeIf { it != settings }?.also(::save) ?: settings
     }
 
     fun save(settings: AppearanceSettings) {
@@ -136,6 +152,8 @@ class AppearanceStore(context: Context) {
     private companion object {
         const val KEY = "settings"
         const val KEY_ACCENT_MIGRATED = "accent_migrated"
+        const val KEY_COLD_THEME_MIGRATED = "cold_theme_migrated"
+        const val KEY_BOTHUB_THEME_MIGRATED = "bothub_theme_migrated"
     }
 }
 

@@ -11,6 +11,10 @@ sealed interface Screen {
 
     data object Settings : Screen
 
+    data object AccountCenter : Screen
+
+    data object ProfileInfo : Screen
+
     /** 搜索对话与消息。从抽屉右上角进入。 */
     data object Search : Screen
 
@@ -141,6 +145,9 @@ sealed interface Screen {
 
     /** 手机控制：无障碍、副屏与 Bot 工具开关。 */
     data object PhoneControl : Screen
+
+    /** 桌宠配置。 */
+    data object Pet : Screen
 
     /** IM 接入：Telegram / QQ 等渠道的配置入口。 */
     data object Im : Screen
