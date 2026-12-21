@@ -81,8 +81,22 @@ data class ScheduledTask(
     /** 时区 id，空表示跟随设备。 */
     val timeZone: String = "",
     val enabled: Boolean = true,
-    /** 结果投递到哪个会话；为空表示每次新建一个。 */
+    /** 结果投递到哪个会话；为空时不写入会话。 */
     val sessionId: String? = null,
+    /** 用户明确选择时，每次运行新建一条会话。 */
+    val createSession: Boolean = false,
+    /**
+     * 到点弹出的通知正文。为空时用 [prompt] 当文案。
+     *
+     * Bot 建任务时就把这句话写好（「今天多云转晴，记得带伞」），
+     * 到点只需要把字推出去，不用再叫一次模型——省时，也不会因为
+     * 网络或模型波动导致提醒变成一个报错。
+     */
+    val notice: String = "",
+    /** 通知标题；为空时用任务名。 */
+    val noticeTitle: String = "",
+    /** 通知要不要同时交给服务器代发（手机关机/重装后补投）。 */
+    val cloudRelay: Boolean = true,
     /**
      * 用哪个 Bot 的身份跑；为空时跟随投递会话所属的 Bot。
      * 模型建任务时可以指定，让「工作 Bot」的提醒用工作 Bot 的记忆与人格执行。
@@ -140,7 +154,17 @@ data class ScheduledTask(
     }
 
     /** 投递目标的展示文案。 */
-    fun describeDelivery(): String = if (sessionId == null) "每次新建对话" else "现有对话"
+    fun describeDelivery(): String = when {
+        createSession -> "每次新建对话"
+        sessionId != null -> "指定对话"
+        else -> "仅通知"
+    }
+
+    /** 到点要弹出的那条通知的正文。 */
+    fun noticeText(): String = notice.ifBlank { prompt }
+
+    /** 通知标题。 */
+    fun noticeHeading(): String = noticeTitle.ifBlank { name }
 
     fun formatMoment(ms: Long): String =
         DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(ms).atZone(zone))

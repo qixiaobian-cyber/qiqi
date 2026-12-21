@@ -11,6 +11,7 @@ import com.qiqi.agent.provider.ModelProfile
 import com.qiqi.agent.provider.ProviderCatalogState
 import com.qiqi.agent.provider.ProviderProfile
 import com.qiqi.agent.provider.ProviderProtocol
+import com.qiqi.agent.provider.inferModelMetadata
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -169,7 +170,7 @@ class ProviderStore(context: Context) {
         if (modelProfiles.isNotEmpty()) {
             return modelProfiles.map { m ->
                 val capabilities = ModelCapability.from(m.capabilities)
-                ModelProfile(
+                val profile = ModelProfile(
                     id = m.name,
                     name = m.name,
                     kind = ModelKind.from(m.kind),
@@ -181,6 +182,8 @@ class ProviderStore(context: Context) {
                     headers = m.headers,
                     extraBody = m.extraBody,
                 )
+                val inferred = inferModelMetadata(m.name)
+                if (inferred.kind == ModelKind.VIDEO) inferred.applyTo(profile) else profile
             }
         }
         return models.map { ModelProfile(id = it, name = it) }

@@ -69,6 +69,12 @@ sealed interface Screen {
     /** Bot 设置总页：基础设置、进化、记忆、Soul、语音、工具、MCP、技能、分享。 */
     data class BotSettings(val botId: String) : Screen
 
+    /** Bot 详情页：头像、动态、审批、定时、记忆四个页签。 */
+    data class BotProfile(val botId: String) : Screen
+
+    /** 形象：换头像、画新形象、绑定视频。 */
+    data class BotLook(val botId: String) : Screen
+
     /** 为某个 Bot 选主对话。 */
     data class BotMainSession(val botId: String) : Screen
 

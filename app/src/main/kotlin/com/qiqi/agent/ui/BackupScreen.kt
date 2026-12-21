@@ -24,10 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -48,13 +44,14 @@ fun BackupScreen(
     filesSelected: Boolean,
     running: Boolean,
     message: String?,
+    tab: Int,
+    onTab: (Int) -> Unit,
     onToggleChat: (Boolean) -> Unit,
     onToggleFiles: (Boolean) -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var tab by remember { mutableStateOf(0) }
     val tabs = listOf("本地", "WebDAV备份", "S3备份", "提醒")
 
     Column(
@@ -103,7 +100,7 @@ fun BackupScreen(
                         color = if (selected) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.clickable { tab = index },
+                        modifier = Modifier.clickable { onTab(index) },
                     ) {
                         Text(
                             label,

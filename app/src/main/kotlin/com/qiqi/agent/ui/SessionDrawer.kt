@@ -104,40 +104,18 @@ fun SessionDrawer(
         ) {
             Box {
                 ProfileAvatar(state.profile, 64.dp)
-                // 头像右下角的小铅笔：点它直接换图，不用先进设置
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .plainClick(onPickAvatar),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    QiIcon(QiIcon.Pencil, size = 13.dp, color = MaterialTheme.colorScheme.onSurface)
-                }
             }
 
             Spacer(Modifier.width(16.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = state.appName,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier.size(26.dp).plainClick(onEditProfile),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        QiIcon(QiIcon.Pencil, size = 15.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                Text(
+                    text = state.appName,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = state.profile.displaySignature,
@@ -270,8 +248,8 @@ fun SessionDrawer(
                         menuTarget = null
                     }
                     MenuAction("删除", isDestructive = true) {
-                        onDelete(session.id)
                         menuTarget = null
+                        onDelete(session.id)
                     }
                 }
             },

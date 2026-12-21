@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.mcp.McpServerConfig
 import com.qiqi.agent.skill.Skill
+import com.qiqi.agent.ui.theme.AppGlass
 import com.qiqi.agent.ui.theme.AppRadius
 import com.qiqi.agent.ui.theme.glassPane
 import dev.chrisbanes.haze.HazeState
@@ -95,7 +98,17 @@ internal fun ComposerMenuOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+            // 点击空白处关；往任一方向滑到空白处松手也关。
+            // 用 Initial 阶段监听：面板自己的手势优先，它消费掉的事件不归遮罩，
+            // 否则一按菜单项遮罩就抢先关掉了，长按永远起不来。
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
+                    // 被子层消费掉（点菜单项、长按拖拽）时 up 为 null，不关
+                    if (up != null) onDismiss()
+                }
+            },
     ) {
         ComposerMenu(
             hazeState = hazeState,
@@ -141,12 +154,21 @@ private fun ComposerMenu(
             .glassPane(
                 hazeState = hazeState,
                 corner = AppRadius.Medium,
-                tintAlpha = 0.66f,
-                blurRadius = 28.dp,
+                tintAlpha = AppGlass.AlphaMenu,
+                blurRadius = AppGlass.Blur,
                 elevation = 16.dp,
             )
-            // 面板内空白处吃掉点击，避免穿透到遮罩把菜单关掉
-            .pointerInput(Unit) { detectTapGestures { } },
+            // 面板内空白处吃掉点击，避免穿透到遮罩把菜单关掉。
+            // 用 Initial 阶段：子项的手势先跑，子项没消费的才由这里消费。
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    // 不消费 down，否则子项的 awaitFirstDown 会等不到；
+                    // 只把抬起事件标为已消费，让遮罩的 waitForUpOrCancellation 返回 null
+                    val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                    up?.consume()
+                }
+            },
     ) {
         when (panel) {
             SubPanel.APPS -> AppList(apps = apps, onBack = { panel = SubPanel.NONE }, onPick = onApp)

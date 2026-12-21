@@ -1,5 +1,6 @@
 package com.qiqi.agent.ui
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -112,13 +113,18 @@ fun AppearanceScreen(
                     onClick = { picking = Picker.CHAT },
                 )
                 CardDivider()
-                AppearanceRow(
-                    icon = QiIcon.Circle,
-                    title = "控件样式",
-                    value = settings.widgetStyle.label,
-                    onClick = { picking = Picker.WIDGET },
-                )
-                CardDivider()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BotHubSwitchRow(
+                        title = "液态玻璃效果",
+                        subtitle = "按钮与导航栏使用玻璃质感",
+                        icon = QiIcon.Sparkle,
+                        checked = settings.widgetStyle == WidgetStyle.GLASS,
+                        onCheckedChange = { enabled ->
+                            onChange(settings.copy(widgetStyle = if (enabled) WidgetStyle.GLASS else WidgetStyle.DEFAULT))
+                        },
+                    )
+                    CardDivider()
+                }
                 AppearanceRow(
                     icon = QiIcon.Image,
                     title = "聊天背景",
@@ -184,22 +190,12 @@ fun AppearanceScreen(
             onDismiss = { picking = null },
         )
 
-        Picker.WIDGET -> ChoiceSheet(
-            title = "控件样式",
-            options = WidgetStyle.entries.map { it.label },
-            selected = WidgetStyle.entries.indexOf(settings.widgetStyle),
-            onPick = { index ->
-                onChange(settings.copy(widgetStyle = WidgetStyle.entries[index]))
-                picking = null
-            },
-            onDismiss = { picking = null },
-        )
 
         null -> Unit
     }
 }
 
-private enum class Picker { THEME, ACCENT, FONT, MESSAGE, CHAT, WIDGET }
+private enum class Picker { THEME, ACCENT, FONT, MESSAGE, CHAT }
 
 @Composable
 private fun AppearanceCard(content: @Composable () -> Unit) {

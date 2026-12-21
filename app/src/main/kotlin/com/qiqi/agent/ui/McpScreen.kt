@@ -49,12 +49,13 @@ import com.qiqi.agent.ui.theme.AppRadius
 fun McpScreen(
     servers: List<McpServerConfig>,
     status: Map<String, String>,
+    tab: Int,
+    onTab: (Int) -> Unit,
     onBack: () -> Unit,
     onAdd: (McpServerConfig) -> Unit,
     onRemove: (String) -> Unit,
     onConnect: (String) -> Unit,
 ) {
-    var tab by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -85,7 +86,7 @@ fun McpScreen(
                     listOf("服务器" to 0, "市场" to 1).forEach { (label, index) ->
                         FilterChip(
                             selected = tab == index,
-                            onClick = { tab = index },
+                            onClick = { onTab(index) },
                             label = { Text(label, fontSize = 12.sp) },
                             modifier = Modifier.padding(end = 4.dp),
                         )
@@ -115,7 +116,7 @@ fun McpScreen(
             1 -> MarketScreen(
                 onAdd = { config -> onAdd(config) },
                 onConnect = onConnect,
-                onSystemClick = { tab = 0 },
+                onSystemClick = { onTab(0) },
                 padding = padding,
             )
         }

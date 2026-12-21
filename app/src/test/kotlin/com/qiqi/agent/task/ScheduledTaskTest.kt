@@ -8,6 +8,9 @@ import org.junit.Test
 import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 
 class ScheduledTaskTest {
@@ -117,9 +120,10 @@ class ScheduledTaskTest {
     }
 
     @Test
-    fun `投递目标的中文描述`() {
-        assertEquals("每次新建对话", daily(9, 0).describeDelivery())
-        assertEquals("现有对话", daily(9, 0).copy(sessionId = "s1").describeDelivery())
+    fun `投递目标默认为仅通知且新建对话必须显式选择`() {
+        assertEquals("仅通知", daily(9, 0).describeDelivery())
+        assertEquals("指定对话", daily(9, 0).copy(sessionId = "s1").describeDelivery())
+        assertEquals("每次新建对话", daily(9, 0).copy(createSession = true).describeDelivery())
     }
 }
 
@@ -174,6 +178,36 @@ class TaskStoreTest {
         assertEquals(1_000L, saved.lastRun?.startedAt)
         assertEquals(false, saved.lastRun?.ok)
         assertEquals(1, saved.runs.size)
+    }
+
+    @Test
+    fun `并发记录运行不会丢历史`() = runTest {
+        val (store, dir) = store()
+        val secondStore = TaskStore(java.io.File(dir, "tasks.json"))
+        store.save(task("a"))
+
+        (0 until 16).map { index ->
+            val target = if (index % 2 == 0) store else secondStore
+            async(Dispatchers.IO) { target.recordRun("a", run(index.toLong())) }
+        }.awaitAll()
+
+        val saved = store.find("a")!!
+        assertEquals(16, saved.runs.size)
+        assertEquals((0L until 16L).toSet(), saved.runs.map { it.startedAt }.toSet())
+        assertTrue(saved.lastRun?.startedAt?.let { it in 0L until 16L } == true)
+    }
+
+    @Test
+    fun `一次性任务记录运行时同时停用并保留运行记录`() = runTest {
+        val (store, _) = store()
+        store.save(task("a").copy(trigger = TaskTrigger.ONCE, runAt = 1L))
+
+        store.recordRun("a", run(1_000), disableAfterRun = true)
+
+        val saved = store.find("a")!!
+        assertTrue(!saved.enabled)
+        assertEquals(1_000L, saved.lastRun?.startedAt)
+        assertEquals(1_000L, saved.runs.single().startedAt)
     }
 
     @Test
@@ -289,6 +323,35 @@ class TaskBotIdentityTest {
         )
         val task = TaskStore(file).list().single()
         assertNull(task.botId)
+    }
+}
+
+class ScheduleBotDefaultTest {
+
+    @Test
+    fun `未指定 botId 时使用当前 Bot`() {
+        assertEquals("bot-current", resolveScheduleBotId(null, "bot-current", emptySet()).getOrThrow())
+    }
+
+    @Test
+    fun `显式指定存在的 botId 时优先使用该 Bot`() {
+        assertEquals(
+            "bot-other",
+            resolveScheduleBotId("bot-other", "bot-current", setOf("bot-current", "bot-other"))
+                .getOrThrow(),
+        )
+    }
+
+    @Test
+    fun `显式指定不存在的 botId 时返回错误且不回退`() {
+        val result = resolveScheduleBotId("missing", "bot-current", setOf("bot-current"))
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("missing") == true)
+    }
+
+    @Test
+    fun `没有当前 Bot 时不猜其他 Bot`() {
+        assertNull(resolveScheduleBotId(null, null, setOf("bot-only")).getOrThrow())
     }
 }
 

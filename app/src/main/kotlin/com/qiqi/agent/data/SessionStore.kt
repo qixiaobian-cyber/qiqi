@@ -58,6 +58,9 @@ data class StoredMessage(
     val author: String? = null,
     /** 用户消息引用的原文（「说话人：内容」）。 */
     val quote: String? = null,
+    val displayText: String? = null,
+    val inputText: String? = null,
+    val conversationRefs: List<ConversationRef> = emptyList(),
 )
 
 @Serializable
@@ -130,6 +133,16 @@ class SessionStore(context: Context) {
             json.decodeFromString<List<StoredSession>>(indexFile.readText())
         }.getOrElse { emptyList() }
             .sortedByDescending { it.updatedAt }
+    }
+
+    /**
+     * 同步读取一个会话。只在 ViewModel 初始化时用：那时要赶在第一帧之前
+     * 把上次的会话拿到，用协程会先渲染一帧空白。
+     */
+    fun loadNow(id: String): StoredSession? {
+        val file = File(dir, "$id.json")
+        if (!file.exists()) return null
+        return runCatching { json.decodeFromString<StoredSession>(file.readText()) }.getOrNull()
     }
 
     suspend fun load(id: String): StoredSession? = withContext(Dispatchers.IO) {

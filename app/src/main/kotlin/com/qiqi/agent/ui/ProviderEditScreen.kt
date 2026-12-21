@@ -1,5 +1,7 @@
 package com.qiqi.agent.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,10 +48,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,21 +94,41 @@ private enum class ProviderTab(val label: String) {
 @Composable
 fun ProviderEditScreen(
     draft: ProviderDraft,
+    tab: Int,
+    onTab: (Int) -> Unit,
     onBack: () -> Unit,
     onUpdate: ((ProviderDraft) -> ProviderDraft) -> Unit,
     onFetchModels: () -> Unit,
     onTest: () -> Unit,
     onSave: () -> Unit,
+    onSaveAndBack: () -> Unit,
+    hasChanges: Boolean,
+    active: Boolean,
+    modelListIndex: Int,
+    modelListOffset: Int,
+    modelQuery: String,
+    onModelListPosition: (Int, Int) -> Unit,
+    onModelQuery: (String) -> Unit,
     onEditModel: (String) -> Unit,
     onAddNewModel: (String) -> Unit,
 ) {
     ProviderEditScreenContent(
         draft = draft,
+        tab = tab,
+        onTab = onTab,
         onBack = onBack,
         onUpdate = onUpdate,
         onFetchModels = onFetchModels,
         onTest = onTest,
         onSave = onSave,
+        onSaveAndBack = onSaveAndBack,
+        hasChanges = hasChanges,
+        active = active,
+        modelListIndex = modelListIndex,
+        modelListOffset = modelListOffset,
+        modelQuery = modelQuery,
+        onModelListPosition = onModelListPosition,
+        onModelQuery = onModelQuery,
         onEditModel = onEditModel,
         onAddNewModel = onAddNewModel,
     )
@@ -113,16 +138,36 @@ fun ProviderEditScreen(
 @Composable
 private fun ProviderEditScreenContent(
     draft: ProviderDraft,
+    tab: Int,
+    onTab: (Int) -> Unit,
     onBack: () -> Unit,
     onUpdate: ((ProviderDraft) -> ProviderDraft) -> Unit,
     onFetchModels: () -> Unit,
     onTest: () -> Unit,
     onSave: () -> Unit,
+    onSaveAndBack: () -> Unit,
+    hasChanges: Boolean,
+    active: Boolean,
+    modelListIndex: Int,
+    modelListOffset: Int,
+    modelQuery: String,
+    onModelListPosition: (Int, Int) -> Unit,
+    onModelQuery: (String) -> Unit,
     onEditModel: (String) -> Unit,
     onAddNewModel: (String) -> Unit,
 ) {
-    var tab by remember { mutableStateOf(ProviderTab.CONFIG) }
+    val currentTab = ProviderTab.entries.getOrElse(tab) { ProviderTab.CONFIG }
     var newModelName by remember { mutableStateOf<String?>(null) }
+    var confirmExit by remember { mutableStateOf(false) }
+    val modelListState = remember { LazyListState(modelListIndex, modelListOffset) }
+    LaunchedEffect(modelListState) {
+        snapshotFlow { modelListState.firstVisibleItemIndex to modelListState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) -> onModelListPosition(index, offset) }
+    }
+    val configScroll = rememberScrollState()
+    val advancedScroll = rememberScrollState()
+    val requestBack: () -> Unit = { if (hasChanges) confirmExit = true else onBack() }
+    BackHandler(enabled = active, onBack = requestBack)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -135,7 +180,7 @@ private fun ProviderEditScreenContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    onClick = onBack,
+                    onClick = requestBack,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -174,14 +219,16 @@ private fun ProviderEditScreenContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                TextButton(onClick = onSave) { Text("保存", fontWeight = FontWeight.SemiBold) }
             }
         },
         bottomBar = {
-            if (tab == ProviderTab.MODELS) {
+            if (currentTab == ProviderTab.MODELS) {
                 ModelsBar(
                     availableCount = draft.availableModels.size,
                     onOpenAvailable = { onUpdate { it.copy(availableOpen = true) } },
                     onAddNewModel = { newModelName = "" },
+                    onSave = onSave,
                 )
             } else {
                 SaveBar(isNew = draft.isNew, onSave = onSave)
@@ -193,16 +240,27 @@ private fun ProviderEditScreenContent(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            TabStrip(ProviderTab.entries.map { it.label }, tab.ordinal) { tab = ProviderTab.entries[it] }
-            when (tab) {
+            TabStrip(ProviderTab.entries.map { it.label }, currentTab.ordinal) { onTab(it) }
+            draft.fetchMessage?.let { message ->
+                Text(
+                    message, fontSize = 12.sp,
+                    color = if (draft.fetchOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            when (currentTab) {
                 ProviderTab.CONFIG -> ConfigTab(
                     draft = draft,
+                    scrollState = configScroll,
                     onUpdate = onUpdate,
                     onFetchModels = onFetchModels,
                 )
 
                 ProviderTab.MODELS -> ModelsTab(
                     draft = draft,
+                    listState = modelListState,
+                    query = modelQuery,
+                    onQuery = onModelQuery,
                     onUpdate = onUpdate,
                     onFetchModels = onFetchModels,
                     onEditModel = onEditModel,
@@ -210,6 +268,7 @@ private fun ProviderEditScreenContent(
 
                 ProviderTab.ADVANCED -> AdvancedTab(
                     draft = draft,
+                    scrollState = advancedScroll,
                     onUpdate = onUpdate,
                     onTest = onTest,
                 )
@@ -217,7 +276,24 @@ private fun ProviderEditScreenContent(
         }
     }
 
-    if (draft.availableOpen) {
+    if (confirmExit && active) {
+        AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("有尚未保存的修改") },
+            text = { Text("保存后再离开，或继续编辑。") },
+            confirmButton = {
+                TextButton(onClick = { confirmExit = false; onSaveAndBack() }) { Text("保存并返回") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { confirmExit = false; onBack() }) { Text("放弃修改") }
+                    TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
+                }
+            },
+        )
+    }
+
+    if (draft.availableOpen && active) {
         AvailableModelsSheet(
             draft = draft,
             onUpdate = onUpdate,
@@ -322,6 +398,7 @@ private fun TabStrip(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 @Composable
 private fun ConfigTab(
     draft: ProviderDraft,
+    scrollState: ScrollState,
     onUpdate: ((ProviderDraft) -> ProviderDraft) -> Unit,
     onFetchModels: () -> Unit,
 ) {
@@ -334,7 +411,7 @@ private fun ConfigTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -519,6 +596,7 @@ private fun ModelsBar(
     availableCount: Int,
     onOpenAvailable: () -> Unit,
     onAddNewModel: () -> Unit,
+    onSave: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(AppRadius.XLarge),
@@ -575,6 +653,8 @@ private fun ModelsBar(
                     Text("添加新模型", fontWeight = FontWeight.SemiBold)
                 }
             }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onSave, modifier = Modifier.height(46.dp)) { Text("保存") }
         }
     }
 }
@@ -582,14 +662,17 @@ private fun ModelsBar(
 @Composable
 private fun ModelsTab(
     draft: ProviderDraft,
+    listState: LazyListState,
+    query: String,
+    onQuery: (String) -> Unit,
     onUpdate: ((ProviderDraft) -> ProviderDraft) -> Unit,
     onFetchModels: () -> Unit,
     onEditModel: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
     val shown = draft.modelProfiles.filter { it.displayName.contains(query, ignoreCase = true) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -645,7 +728,7 @@ private fun ModelsTab(
             item {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = onQuery,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp),
@@ -757,6 +840,7 @@ private val ModelModality.tagLabel: String
     get() = when (this) {
         ModelModality.TEXT -> "T"
         ModelModality.IMAGE -> "图片"
+        ModelModality.VIDEO -> "视频"
     }
 
 private val KindTagBg = Color(0xFFE3EDF7)
@@ -807,7 +891,8 @@ private fun AvailableModelsSheet(
                             val existing = current.modelProfiles.map { it.name }.toSet()
                             val merged = current.modelProfiles + current.availableModels
                                 .filterNot { it in existing }
-                                .map { ModelProfile(id = it, name = it) }
+                                .map { name -> current.availableModelDetails.firstOrNull { it.id == name }?.profile()
+                                    ?: com.qiqi.agent.provider.inferModelMetadata(name).profile() }
                             current.copy(
                                 modelProfiles = merged,
                                 selectedModel = current.selectedModel.ifBlank { merged.firstOrNull()?.name.orEmpty() },
@@ -873,7 +958,8 @@ private fun AvailableModelsSheet(
                                         onUpdate { current ->
                                             if (current.modelProfiles.any { it.name == name }) return@onUpdate current
                                             current.copy(
-                                                modelProfiles = current.modelProfiles + ModelProfile(id = name, name = name),
+                                                modelProfiles = current.modelProfiles + (current.availableModelDetails.firstOrNull { it.id == name }?.profile()
+                                                    ?: com.qiqi.agent.provider.inferModelMetadata(name).profile()),
                                                 selectedModel = current.selectedModel.ifBlank { name },
                                             )
                                         }
@@ -902,13 +988,14 @@ private fun AvailableModelsSheet(
 @Composable
 private fun AdvancedTab(
     draft: ProviderDraft,
+    scrollState: ScrollState,
     onUpdate: ((ProviderDraft) -> ProviderDraft) -> Unit,
     onTest: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1056,21 +1143,62 @@ private enum class ModelTab(val label: String) {
 @Composable
 fun ModelEditScreen(
     model: ModelProfile,
+    extraBodyDraft: String,
+    onExtraBodyDraft: (String) -> Unit,
+    original: ModelProfile?,
+    modelTab: Int,
+    onModelTab: (Int) -> Unit,
+    onChange: (ModelProfile) -> Unit,
+    detecting: Boolean,
+    detectMessage: String?,
+    onDetect: () -> Unit,
     onCancel: () -> Unit,
     onConfirm: (ModelProfile) -> Unit,
 ) {
-    ModelEditScreenContent(model = model, onCancel = onCancel, onConfirm = onConfirm)
+    ModelEditScreenContent(
+        model = model,
+        extraBodyDraft = extraBodyDraft,
+        onExtraBodyDraft = onExtraBodyDraft,
+        original = original,
+        modelTab = modelTab,
+        onModelTab = onModelTab,
+        onChange = onChange,
+        detecting = detecting,
+        detectMessage = detectMessage,
+        onDetect = onDetect,
+        onCancel = onCancel,
+        onConfirm = onConfirm,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelEditScreenContent(
     model: ModelProfile,
+    extraBodyDraft: String,
+    onExtraBodyDraft: (String) -> Unit,
+    original: ModelProfile?,
+    modelTab: Int,
+    onModelTab: (Int) -> Unit,
+    onChange: (ModelProfile) -> Unit,
+    detecting: Boolean,
+    detectMessage: String?,
+    onDetect: () -> Unit,
     onCancel: () -> Unit,
     onConfirm: (ModelProfile) -> Unit,
 ) {
-    var edited by remember(model) { mutableStateOf(model) }
-    var tab by remember { mutableStateOf(ModelTab.BASIC) }
+    val currentTab = ModelTab.entries.getOrElse(modelTab) { ModelTab.BASIC }
+    var confirmExit by remember { mutableStateOf(false) }
+    val basicScroll = rememberScrollState()
+    val advancedScroll = rememberScrollState()
+    val toolsScroll = rememberScrollState()
+    val scrollState = when (currentTab) {
+        ModelTab.BASIC -> basicScroll
+        ModelTab.ADVANCED -> advancedScroll
+        ModelTab.TOOLS -> toolsScroll
+    }
+    val requestBack: () -> Unit = { if (model != original) confirmExit = true else onCancel() }
+    BackHandler(onBack = requestBack)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -1086,8 +1214,9 @@ private fun ModelEditScreenContent(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onCancel) { QiIcon(QiIcon.Close, size = 22.dp) }
+                    IconButton(onClick = requestBack) { QiIcon(QiIcon.Back, size = 22.dp) }
                 },
+                actions = { TextButton(onClick = { onConfirm(model) }) { Text("保存") } },
             )
         }, bottomBar = {
             Row(
@@ -1098,12 +1227,12 @@ private fun ModelEditScreenContent(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onCancel) { Text("取消") }
+                TextButton(onClick = requestBack) { Text("返回") }
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = { onConfirm(edited) }, shape = RoundedCornerShape(AppRadius.Large), modifier = Modifier.height(44.dp),
+                    onClick = { onConfirm(model) }, shape = RoundedCornerShape(AppRadius.Large), modifier = Modifier.height(44.dp),
                 ) {
-                    Text("确认", fontWeight = FontWeight.SemiBold)
+                    Text("保存", fontWeight = FontWeight.SemiBold)
                 }
             }
         },
@@ -1113,16 +1242,35 @@ private fun ModelEditScreenContent(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            TabStrip(ModelTab.entries.map { it.label }, tab.ordinal) { tab = ModelTab.entries[it] }
+            TabStrip(ModelTab.entries.map { it.label }, currentTab.ordinal) { onModelTab(it) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "优先读取接口信息，未知参数保留原值",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDetect, enabled = !detecting) {
+                    Text(if (detecting) "识别中…" else "自动识别")
+                }
+            }
+            detectMessage?.let {
+                Text(
+                    it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                when (tab) {
-                    ModelTab.BASIC -> BasicModelForm(edited) { edited = it }
-                    ModelTab.ADVANCED -> AdvancedModelForm(edited) { edited = it }
+                when (currentTab) {
+                    ModelTab.BASIC -> BasicModelForm(model, onChange)
+                    ModelTab.ADVANCED -> AdvancedModelForm(model, extraBodyDraft, onExtraBodyDraft, onChange)
                     ModelTab.TOOLS -> SettingCard {
                         FieldLabel("内置工具")
                         Text(
@@ -1134,6 +1282,22 @@ private fun ModelEditScreenContent(
                 }
             }
         }
+    }
+    if (confirmExit) {
+        AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("模型设置尚未保存") },
+            text = { Text("是否保存本次修改？") },
+            confirmButton = {
+                TextButton(onClick = { confirmExit = false; onConfirm(model) }) { Text("保存并返回") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { confirmExit = false; onCancel() }) { Text("放弃修改") }
+                    TextButton(onClick = { confirmExit = false }) { Text("继续编辑") }
+                }
+            },
+        )
     }
 }
 
@@ -1213,7 +1377,12 @@ private fun BasicModelForm(model: ModelProfile, onChange: (ModelProfile) -> Unit
 }
 
 @Composable
-private fun AdvancedModelForm(model: ModelProfile, onChange: (ModelProfile) -> Unit) {
+private fun AdvancedModelForm(
+    model: ModelProfile,
+    extraBodyDraft: String,
+    onExtraBodyDraft: (String) -> Unit,
+    onChange: (ModelProfile) -> Unit,
+) {
     SettingCard {
         FieldLabel("单次最大输出")
         OutlinedTextField(
@@ -1239,25 +1408,15 @@ private fun AdvancedModelForm(model: ModelProfile, onChange: (ModelProfile) -> U
 
     SettingCard {
         FieldLabel("自定义请求体")
-        ExtraBodyEditor(model.extraBody) { body -> onChange(model.copy(extraBody = body)) }
+        ExtraBodyEditor(extraBodyDraft, onExtraBodyDraft)
     }
 }
 
 @Composable
-private fun ExtraBodyEditor(body: Map<String, String>, onChange: (Map<String, String>) -> Unit) {
+private fun ExtraBodyEditor(body: String, onChange: (String) -> Unit) {
     OutlinedTextField(
-        value = body.entries.joinToString("\n") { "${it.key}=${it.value}" },
-        onValueChange = { text ->
-            val parsed = linkedMapOf<String, String>()
-            text.lineSequence().forEach { line ->
-                val index = line.indexOf('=')
-                if (index > 0) {
-                    val key = line.substring(0, index).trim()
-                    if (key.isNotEmpty()) parsed[key] = line.substring(index + 1).trim()
-                }
-            }
-            onChange(parsed)
-        },
+        value = body,
+        onValueChange = onChange,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadius.Medium),
         minLines = 3,

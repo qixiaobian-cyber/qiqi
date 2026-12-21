@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.ui.theme.AppRadius
 import com.qiqi.agent.ui.theme.cardBorderStroke
+import com.qiqi.agent.ui.theme.controlSurface
 
 @Composable
 fun BotHubPageHeader(
@@ -46,17 +47,15 @@ fun BotHubPageHeader(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = CircleShape,
+        Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .size(48.dp)
+                .controlSurface(corner = 24.dp)
                 .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                QiIcon(QiIcon.Back, size = 20.dp, color = MaterialTheme.colorScheme.onSurface)
-            }
+            QiIcon(QiIcon.Back, size = 20.dp, color = MaterialTheme.colorScheme.onSurface)
         }
         Text(
             title,

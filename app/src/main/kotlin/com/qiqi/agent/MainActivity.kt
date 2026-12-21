@@ -73,25 +73,35 @@ class MainActivity : ComponentActivity() {
     private var viewModelRef: ChatViewModel? = null
     private val oauthClient = com.qiqi.agent.mcp.OAuthClient(this)
 
-    /** 选聊天背景图。只收图片。 */
+    /** 选聊天背景图。只收图片，走系统 Photo Picker。 */
     private val pickBackground =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
             viewModelRef?.cancelBackgroundPicking()
             if (uri == null) return@registerForActivityResult
             viewModelRef?.setChatBackground(uri)
         }
 
-    /** 选 Bot 头像图。 */
-    private val pickBotAvatar =
+    /** 选 Bot 形象自选视频。只收视频，具体格式/时长/大小由业务层校验。 */
+    private val pickFaceClip =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            viewModelRef?.cancelBotAvatarPicking()
+            viewModelRef?.cancelFaceClipPicking()
             if (uri == null) return@registerForActivityResult
-            viewModelRef?.setBotAvatarImage(uri)
+            viewModelRef?.acceptFaceClip(uri)
         }
 
-    /** 选应用自己的头像图（设置页顶部那张卡片）。 */
+    /** 选 Bot 头像图。走系统 Photo Picker。 */
+    private val pickBotAvatar =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+            viewModelRef?.cancelBotAvatarPicking()
+            if (uri == null) return@registerForActivityResult
+            if (viewModelRef?.setBotAvatarForPicked(uri) != true) {
+                viewModelRef?.setBotAvatarImage(uri)
+            }
+        }
+
+    /** 选应用自己的头像图（设置页顶部那张卡片）。走系统 Photo Picker，和发照片同一套界面。 */
     private val pickProfileAvatar =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
             viewModelRef?.cancelProfileAvatarPicking()
             if (uri == null) return@registerForActivityResult
             viewModelRef?.setProfileAvatarImage(uri)
@@ -174,19 +184,38 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(state.backgroundPicking) {
                     if (state.backgroundPicking) {
-                        pickBackground.launch(arrayOf("image/*"))
+                        pickBackground.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            ),
+                        )
                     }
                 }
 
                 LaunchedEffect(state.avatarPicking) {
                     if (state.avatarPicking) {
-                        pickBotAvatar.launch(arrayOf("image/*"))
+                        pickBotAvatar.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            ),
+                        )
+                    }
+                }
+
+                LaunchedEffect(state.faceClipPicking) {
+                    if (state.faceClipPicking) {
+                        viewModel.cancelFaceClipPicking()
+                        pickFaceClip.launch(arrayOf("video/mp4", "video/quicktime"))
                     }
                 }
 
                 LaunchedEffect(state.profileAvatarPicking) {
                     if (state.profileAvatarPicking) {
-                        pickProfileAvatar.launch(arrayOf("image/*"))
+                        pickProfileAvatar.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia.ImageOnly,
+                            ),
+                        )
                     }
                 }
 

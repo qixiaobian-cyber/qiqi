@@ -129,9 +129,9 @@ class BotStoreTest {
     }
 
     @Test
-    fun `默认开启六个工具，日历与手机控制默认关`() {
+    fun `默认开启六个工具，日历、屏幕使用时间与手机控制默认关`() {
         val fresh = bot("a")
-        assertEquals(8, BotTools.ALL.size)
+        assertEquals(9, BotTools.ALL.size)
         assertEquals(6, fresh.enabledToolCount)
         assertTrue(fresh.toolEnabled(BotTools.WEB_SEARCH))
         assertTrue(fresh.toolEnabled(BotTools.BROWSER))
@@ -140,6 +140,7 @@ class BotStoreTest {
         assertTrue(fresh.toolEnabled(BotTools.WORKSPACE))
         assertTrue(fresh.toolEnabled(BotTools.HISTORY))
         assertTrue(!fresh.toolEnabled(BotTools.CALENDAR))
+        assertTrue(!fresh.toolEnabled(BotTools.SCREEN_TIME))
         assertTrue(!fresh.toolEnabled(BotTools.DEVICE))
     }
 

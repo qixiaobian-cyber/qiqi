@@ -35,6 +35,14 @@ class SystemPromptTest {
     }
 
     @Test
+    fun `plan mode explains missing write tools are not a permission problem`() {
+        val prompt = build(planMode = true)
+        // 写工具被裁掉时，模型得能说清是计划模式，而不是声称缺权限
+        assertTrue(prompt.contains("不是权限没开"))
+        assertTrue(prompt.contains("计划模式挡住了"))
+    }
+
+    @Test
     fun `goal is written into prompt`() {
         assertFalse(build().contains("本会话目标"))
         val prompt = build(goal = "把 v1.9.36 发出去")

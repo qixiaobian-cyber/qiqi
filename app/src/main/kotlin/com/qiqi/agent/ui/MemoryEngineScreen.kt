@@ -51,6 +51,10 @@ import com.qiqi.agent.ui.theme.cardBorderStroke
 fun MemoryEngineScreen(
     groups: List<EngineGroup>,
     query: String,
+    addText: String,
+    onAddText: (String) -> Unit,
+    editText: String,
+    onEditText: (String) -> Unit,
     onQuery: (String) -> Unit,
     onAdd: (String, String) -> Unit,
     onEdit: (String, String, String) -> Unit,
@@ -60,9 +64,7 @@ fun MemoryEngineScreen(
     onBack: () -> Unit,
 ) {
     var addingScope by remember { mutableStateOf<String?>(null) }
-    var addText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    var editText by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -147,7 +149,7 @@ fun MemoryEngineScreen(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = {
-                        addText = ""
+                        onAddText("")
                         addingScope = group.key
                     }) {
                         Text("新增", fontSize = 12.sp)
@@ -201,7 +203,7 @@ fun MemoryEngineScreen(
                                 maxLines = 6,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable {
-                                    editText = item.text
+                                    onEditText(item.text)
                                     editing = Triple(group.key, item.id, item.text)
                                 },
                             )
@@ -225,7 +227,7 @@ fun MemoryEngineScreen(
                 ) {
                     BasicTextField(
                         value = editText,
-                        onValueChange = { editText = it.take(300) },
+                        onValueChange = { onEditText(it.take(300)) },
                         textStyle = TextStyle(
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -262,7 +264,7 @@ fun MemoryEngineScreen(
                 ) {
                     BasicTextField(
                         value = addText,
-                        onValueChange = { addText = it.take(300) },
+                        onValueChange = { onAddText(it.take(300)) },
                         textStyle = TextStyle(
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurface,

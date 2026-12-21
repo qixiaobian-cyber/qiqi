@@ -8,6 +8,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -44,6 +47,15 @@ data class QizhanCredentials(
     val username: String = "",
     val quota: Long = 0,
     val usedQuota: Long = 0,
+)
+
+/** 云端代发的一条提醒：文案由 Bot 提前写好，服务器只负责准时交出。 */
+data class CloudNotice(
+    val id: String,
+    val fireAt: Long,
+    val title: String,
+    val body: String,
+    val sessionId: String = "",
 )
 
 /**
@@ -360,6 +372,88 @@ class CloudSyncClient(context: Context) {
             if (!resp.isSuccessful) error(errorText(text, "请求失败（HTTP ${resp.code}）"))
         }
     }
+
+    /**
+     * 把提醒交给服务器代发。
+     *
+     * 只上传「什么时候发」与「发什么」，文案已经由 Bot 提前写好；
+     * 服务器不调模型、不生成内容，只在到点时把这几行字交回手机。
+     */
+    suspend fun putNotices(notices: List<CloudNotice>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (notices.isEmpty()) return@runCatching 0
+            val body = buildJsonObject {
+                putJsonArray("notices") {
+                    notices.forEach { notice ->
+                        addJsonObject {
+                            put("id", notice.id)
+                            put("fireAt", notice.fireAt)
+                            put("title", notice.title)
+                            put("body", notice.body)
+                            put("sessionId", notice.sessionId)
+                        }
+                    }
+                }
+            }
+            postJson("${requireBase()}/v1/notices/put", body)
+            notices.size
+        }
+    }
+
+    suspend fun deleteNotices(ids: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (ids.isEmpty()) return@runCatching
+            val body = buildJsonObject {
+                putJsonArray("ids") { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
+            }
+            postJson("${requireBase()}/v1/notices/delete", body)
+        }
+    }
+
+    /** 告诉服务器这些已经弹出过了，不用再给我补。 */
+    suspend fun ackNotices(ids: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (ids.isEmpty()) return@runCatching
+            val body = buildJsonObject {
+                putJsonArray("ids") { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
+            }
+            postJson("${requireBase()}/v1/notices/ack", body)
+        }
+    }
+
+    /**
+     * 拉取 [since] 之后到 [until] 之前应该弹的提醒。
+     *
+     * 手机开机/重装/系统清掉闹钟后，用这段时间窗把漏掉的补上。
+     */
+    suspend fun dueNotices(since: Long, until: Long): Result<List<CloudNotice>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("${requireBase()}/v1/notices?since=$since&until=$until")
+                    .header("Authorization", "Bearer ${requireToken()}")
+                    .get()
+                    .build()
+                http.newCall(request).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error(errorText(text, "拉取提醒失败（HTTP ${resp.code}）"))
+                    val arr = json.parseToJsonElement(text).jsonObject["notices"]
+                        as? kotlinx.serialization.json.JsonArray
+                        ?: return@runCatching emptyList()
+                    arr.mapNotNull { element ->
+                        val obj = element.jsonObject
+                        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        CloudNotice(
+                            id = id,
+                            fireAt = obj["fireAt"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L,
+                            title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            body = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            sessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        )
+                    }
+                }
+            }
+        }
 
     /** 取七站凭据：首次调用时服务端会替这个账号在七站建号并签发令牌。 */
     suspend fun qizhanCredentials(): Result<QizhanCredentials> = withContext(Dispatchers.IO) {

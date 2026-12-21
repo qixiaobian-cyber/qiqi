@@ -71,6 +71,8 @@ fun BrowserScreen(
     page: BrowserPage,
     clearing: Boolean,
     clearResult: String?,
+    draft: String,
+    onDraft: (String) -> Unit,
     onNavigate: (String) -> Unit,
     onReload: () -> Unit,
     onStop: () -> Unit,
@@ -137,6 +139,8 @@ fun BrowserScreen(
 
             BrowserBar(
                 page = page,
+                draft = draft,
+                onDraft = onDraft,
                 onMenuOpen = { menuOpen = true },
                 onNavigate = {
                     keyboard?.hide()
@@ -341,18 +345,19 @@ private fun BrowserGlyph(size: androidx.compose.ui.unit.Dp, color: Color) {
 @Composable
 private fun BrowserBar(
     page: BrowserPage,
+    draft: String,
+    onDraft: (String) -> Unit,
     onMenuOpen: () -> Unit,
     onNavigate: (String) -> Unit,
     onReload: () -> Unit,
     onStop: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var draft by remember { mutableStateOf(page.url) }
     var focused by remember { mutableStateOf(false) }
 
     // 页面自己跳转时（点链接、重定向）要跟着更新地址栏，但用户正在输入时不能抢
     LaunchedEffect(page.url, focused) {
-        if (!focused) draft = page.url
+        if (!focused) onDraft(page.url)
     }
 
     Row(
@@ -401,7 +406,7 @@ private fun BrowserBar(
                     }
                     BasicTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = onDraft,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 13.sp,

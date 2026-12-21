@@ -74,17 +74,18 @@ class TaskRunner(private val context: Context) {
         val model = catalog.effectiveModel
             ?: return@withContext fail(startedAt, task, "没有选择模型")
 
-        // 结果要写进会话：没指定就新建一个，标题用任务名，便于回看。
-        // 任务跑在任务指定的 Bot（无则跟随投递会话所属 Bot）的身份上：
-        // Bot 的记忆、Soul、人格提示词都跟着身份走，否则不同 Bot 的定时任务
-        // 会互相串记忆，用户设的「只给工作 Bot 记」也会被打破。
+        // 结果默认只进运行记录与系统通知；只有用户显式选择时才新建或写入会话。
+        // 任务跑在指定 Bot（无则跟随投递会话所属 Bot）的身份上。
         val botStore = BotStore(context)
-        val bots = botStore.load().bots
+        val botFile = botStore.load()
+        val bots = botFile.bots
         val session = task.sessionId?.let { sessionStore.load(it) }
-            ?: sessionStore.create(title = task.name, botId = task.botId ?: botStore.load().activeId)
+            ?: if (task.createSession) {
+                sessionStore.create(title = task.name, botId = task.botId ?: botFile.activeId)
+            } else null
         val bot = when {
             task.botId != null -> bots.firstOrNull { it.id == task.botId }
-            else -> session.botId?.let { id -> bots.firstOrNull { it.id == id } }
+            else -> session?.botId?.let { id -> bots.firstOrNull { it.id == id } }
         }
         val memory = when {
             bot == null -> memoryStore
@@ -98,7 +99,7 @@ class TaskRunner(private val context: Context) {
             else com.qiqi.agent.data.BotFiles.soul(context, bot.id),
         ).load()
 
-        val history = session.messages.map { it.toDomain() }.toMutableList()
+        val history = session?.messages.orEmpty().map { it.toDomain() }.toMutableList()
         history.add(Message.User(task.prompt))
 
         val client = ModelClientFactory.create(provider, model)
@@ -169,22 +170,23 @@ class TaskRunner(private val context: Context) {
 
         // 只把最终回复写回会话。注入的提示词与中间工具调用属于本次执行，
         // 写进去会让用户看到自己没发过的「用户消息」。
-        val appended = session.messages + StoredMessage(
-            role = "assistant",
-            parts = listOf(StoredPart("text", text = message)),
-            taskName = task.name,
-        )
-        sessionStore.save(
-            session.copy(
-                title = if (session.title == "新对话") task.name else session.title,
-                messages = appended,
-                // 无人值守跑出来的回复，用户肯定没看过
-                unread = true,
-                botId = session.botId,
-            ),
-        ).let { saved ->
-            // 任务回复也要进历史索引，否则 search_history 永远搜不到它
-            historyIndex.indexSession(saved)
+        session?.let { target ->
+            val appended = target.messages + StoredMessage(
+                role = "assistant",
+                parts = listOf(StoredPart("text", text = message)),
+                taskName = task.name,
+            )
+            sessionStore.save(
+                target.copy(
+                    title = if (target.title == "新对话") task.name else target.title,
+                    messages = appended,
+                    // 无人值守跑出来的回复，用户肯定没看过
+                    unread = true,
+                    botId = target.botId,
+                ),
+            ).let { saved ->
+                historyIndex.indexSession(saved)
+            }
         }
 
         taskStore.recordRun(
@@ -196,15 +198,10 @@ class TaskRunner(private val context: Context) {
                 message = if (errors.isEmpty()) "" else errors.joinToString("；"),
                 output = message.take(500),
             ),
+            disableAfterRun = task.trigger == TaskTrigger.ONCE,
         )
 
-        // 一次性任务跑完就没有下一次了，停用并撤掉调度
-        if (task.trigger == TaskTrigger.ONCE) {
-            taskStore.save(task.copy(enabled = false))
-            TaskScheduler.cancel(context, task.id)
-        }
-
-        TaskNotifier.post(context, task, message, session.id)
+        TaskNotifier.post(context, task, message, session?.id)
 
         if (!ok) Result.failure(IllegalStateException(message)) else Result.success(message)
     }
@@ -215,11 +212,8 @@ class TaskRunner(private val context: Context) {
         taskStore.recordRun(
             task.id,
             TaskRun(startedAt = startedAt, finishedAt = finishedAt, ok = false, message = reason),
+            disableAfterRun = task.trigger == TaskTrigger.ONCE,
         )
-        if (task.trigger == TaskTrigger.ONCE) {
-            taskStore.save(task.copy(enabled = false))
-            TaskScheduler.cancel(context, task.id)
-        }
         TaskNotifier.post(context, task, reason, task.sessionId)
         return Result.failure(IllegalStateException(reason))
     }

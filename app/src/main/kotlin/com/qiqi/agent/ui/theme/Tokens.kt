@@ -79,9 +79,13 @@ val ScrimNone: Color
  * 不做高斯模糊；这里只让背景透一点，再用细高光和柔和阴影区分层级。
  */
 object AppGlass {
-    /** 面板底色透明度：太低字会飘，太高就退化成实心白。 */
-    const val Alpha = 0.82f
-    const val AlphaStrong = 0.9f
+    /** 常驻控件（顶栏胶囊、输入栏）的底色透明度：能看见模糊，但文字仍然清楚。 */
+    const val Alpha = 0.72f
+    /** 承载文字的弹层（菜单）：可读性优先，只留一点透光。 */
+    const val AlphaMenu = 0.9f
+    const val AlphaStrong = 0.86f
+    /** 模糊半径。太小看不出磨砂，太大就把文字糊成色块。 */
+    val Blur = 30.dp
     val RimTop = Color.White.copy(alpha = 0.9f)
     val RimBottom = Color.White.copy(alpha = 0.25f)
     val InnerShade = Color(0x0D101827)
@@ -120,40 +124,57 @@ fun Modifier.solidPanel(
 }
 
 /**
- * 共享玻璃 pane。用 1.6 的 hazeEffect：模糊、底色、高光、描边都在同一个 effect 节点里画，
- * 不会再出现 0.7 那种分块白色矩形。
+ * 共享玻璃 pane。
+ *
+ * 两处关键约束：
+ * 1. HazeStyle 的 backgroundColor 默认不透明，会把模糊盖死，必须显式给透明。
+ * 2. hazeEffect 必须是最外层的 modifier。放在 shadow / clip 之后时，
+ *    前面那些 modifier 会建离屏图层，Haze 捕不到背景，退化成纯色。
  */
 @Composable
 fun Modifier.glassPane(
     hazeState: dev.chrisbanes.haze.HazeState,
     corner: Dp = AppRadius.XLarge,
     tint: Color = MaterialTheme.colorScheme.surface,
-    tintAlpha: Float = 0.62f,
-    blurRadius: Dp = 26.dp,
+    tintAlpha: Float = AppGlass.Alpha,
+    blurRadius: Dp = AppGlass.Blur,
     elevation: Dp = 12.dp,
 ): Modifier {
     val shape = RoundedCornerShape(corner)
-    val rim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val style = HazeStyle(
+        backgroundColor = Color.Transparent,
+        tint = HazeTint(tint.copy(alpha = tintAlpha)),
+        blurRadius = blurRadius,
+        noiseFactor = 0f,
+    )
     return this
-        .shadow(elevation, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.22f))
+        // 先裁剪再模糊。反过来时 hazeEffect 按矩形节点铺开，相邻胶囊会连成一条白带
         .clip(shape)
-        .hazeEffect(state = hazeState, style = HazeStyle(tint = HazeTint(tint.copy(alpha = tintAlpha)))) {
+        .hazeEffect(state = hazeState, style = style) {
+            blurEnabled = true
             this.blurRadius = blurRadius
-            this.noiseFactor = 0.02f
+            this.noiseFactor = 0f
+            backgroundColor = Color.Transparent
+            alpha = 1f
+            // 默认是矩形边缘，模糊会按矩形边界铺开、露出硬边；
+            // 必须包一层跟控件相同的圆角形状，边缘才会顺着胶囊走。
+            blurredEdgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment(shape)
         }
-        .drawWithContent {
-            drawContent()
-            val inset = 0.7.dp.toPx()
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.55f), rim, Color.White.copy(alpha = 0.22f)),
-                ),
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - inset * 2, size.height - inset * 2),
-                cornerRadius = CornerRadius((corner.toPx() - inset).coerceAtLeast(0f)),
-                style = Stroke(1.dp.toPx()),
-            )
-        }
+}
+
+@Composable
+fun Modifier.controlSurface(
+    corner: Dp,
+    alpha: Float = AppGlass.Alpha,
+    elevation: Dp = 6.dp,
+    hazeState: dev.chrisbanes.haze.HazeState? = null,
+): Modifier = when {
+    !LocalAppearance.current.glass ->
+        clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.surface)
+    // 有背景源就用真模糊；没有就只能退化成半透明白底
+    hazeState != null ->
+        glassPane(hazeState = hazeState, corner = corner, tintAlpha = alpha, elevation = elevation)
+    else -> liquidGlass(corner = corner, alpha = alpha, elevation = elevation)
 }
 
 @Composable

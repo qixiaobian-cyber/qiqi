@@ -7,7 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,16 +37,20 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.qiqi.agent.core.loop.ApprovalDecision
 import com.qiqi.agent.core.model.ToolRisk
 import com.qiqi.agent.ui.theme.QiQiTheme
 import com.qiqi.agent.ui.theme.AppElevation
 import com.qiqi.agent.ui.theme.AppRadius
 import com.qiqi.agent.ui.theme.cardBorderStroke
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * 悬浮审批卡片。
@@ -65,20 +68,15 @@ class FloatingApproval(
     private var composeView: ComposeView? = null
     private var lifecycleOwner: FloatingLifecycleOwner? = null
 
-    /** 悬浮窗权限是否已授予。未授予时调用方应回退到 Activity 内对话框。 */
     fun canShow(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Settings.canDrawOverlays(context)
-        } else {
-            true
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
 
     @SuppressLint("InflateParams")
-    fun show(request: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
-        if (!canShow()) return
-        dismiss()
+    fun show(request: PendingApproval, onDecision: (ApprovalDecision) -> Unit): Boolean {
+        if (!canShow() || !dismiss()) return false
 
         val owner = FloatingLifecycleOwner()
+        owner.start()
         lifecycleOwner = owner
         val view = ComposeView(context).apply {
             setViewTreeLifecycleOwner(owner)
@@ -86,13 +84,22 @@ class FloatingApproval(
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
                 QiQiTheme {
-                    ApprovalCard(
-                        request = request,
-                        onDecision = { decision ->
-                            dismiss()
-                            onDecision(decision)
-                        },
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(AppRadius.Large),
+                        border = cardBorderStroke(),
+                        shadowElevation = AppElevation.Popup,
+                        modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 420.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            ApprovalBody(request)
+                            Spacer(Modifier.height(12.dp))
+                            ApprovalActions(request) { decision ->
+                                dismiss()
+                                onDecision(decision)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -115,23 +122,33 @@ class FloatingApproval(
             y = 160
         }
 
-        runCatching { windowManager.addView(view, params) }
-        owner.start()
+        return try {
+            windowManager.addView(view, params)
+            true
+        } catch (error: RuntimeException) {
+            android.util.Log.w("FloatingApproval", "审批窗口显示失败", error)
+            dismiss()
+            false
+        }
     }
 
-    fun dismiss() {
-        composeView?.let { view ->
-            runCatching { windowManager.removeView(view) }
+    fun dismiss(): Boolean {
+        val view = composeView
+        if (view != null) {
+            try {
+                if (view.isAttachedToWindow) windowManager.removeViewImmediate(view)
+            } catch (error: RuntimeException) {
+                android.util.Log.w("FloatingApproval", "审批窗口移除失败", error)
+                return false
+            }
+            view.disposeComposition()
         }
         composeView = null
         lifecycleOwner?.destroy()
         lifecycleOwner = null
+        return true
     }
 
-    /**
-     * 悬浮窗里的 Compose 需要一个 LifecycleOwner。
-     * 没有 Activity，只能自己造一个最小的。
-     */
     private class FloatingLifecycleOwner :
         LifecycleOwner,
         ViewModelStoreOwner,
@@ -158,73 +175,114 @@ class FloatingApproval(
 }
 
 @Composable
-private fun ApprovalCard(request: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(AppRadius.Medium),
-        border = cardBorderStroke(),
-        shadowElevation = AppElevation.Popup,
-        modifier = Modifier
-            .padding(horizontal = 16.dp)
-            .widthIn(max = 420.dp),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("需要确认", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = riskLabel(request.risk),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
+internal fun ApprovalBody(request: PendingApproval) {
+    val details = approvalDetails(request.arguments)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("操作审批", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("七七请求执行", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = toolLabel(request.toolName),
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = request.arguments.take(400),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .heightIn(max = 140.dp)
-                    .verticalScroll(rememberScrollState()),
-            )
-            request.reason?.let { reason ->
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = reason,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+            Surface(
+                color = riskContainer(request.risk),
+                shape = RoundedCornerShape(50),
             ) {
-                TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) {
-                    Text("拒绝", fontSize = 13.sp)
-                }
-                if (request.memorizable) {
-                    TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_SESSION) }) {
-                        Text("都允许", fontSize = 13.sp)
-                    }
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(AppRadius.Small),
+                Text(
+                    riskLabel(request.risk),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = riskColor(request.risk),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        Text(toolLabel(request.toolName), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        approvalStep(request.arguments)?.takeIf { it.isNotBlank() }?.let {
+            Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (details.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(AppRadius.Medium),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 150.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_ONCE) }) {
-                        Text("允许", color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp)
+                    details.forEach { (label, value) ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.widthIn(min = 48.dp),
+                            )
+                            Text(value, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }
         }
+        request.reason?.takeIf { it.isNotBlank() }?.let {
+            Text(it, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.error)
+        }
     }
+}
+
+@Composable
+internal fun ApprovalActions(request: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) { Text("拒绝", fontSize = 13.sp) }
+        if (request.memorizable) {
+            TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_SESSION) }) {
+                Text("本会话允许", fontSize = 12.sp)
+            }
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.primary,
+            shape = RoundedCornerShape(50),
+        ) {
+            TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_ONCE) }) {
+                Text("允许一次", color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+private fun approvalDetails(raw: String): List<Pair<String, String>> {
+    val values = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+    if (values == null) return raw.trim().takeIf { it.isNotBlank() }?.let { listOf("参数" to it.take(400)) }.orEmpty()
+    return values.entries
+        .filterNot { it.key == "step" }
+        .take(5)
+        .map { (key, value) -> approvalFieldLabel(key) to approvalValue(value) }
+}
+
+private fun approvalStep(raw: String): String? = runCatching {
+    (Json.parseToJsonElement(raw) as? JsonObject)?.get("step")?.let { (it as? JsonPrimitive)?.contentOrNull }
+}.getOrNull()
+
+private fun approvalValue(value: kotlinx.serialization.json.JsonElement): String =
+    ((value as? JsonPrimitive)?.contentOrNull ?: value.toString()).take(240)
+
+private fun approvalFieldLabel(key: String): String = when (key.lowercase()) {
+    "app", "package", "package_name", "package_name_or_id" -> "应用"
+    "text", "content", "message", "value" -> "内容"
+    "path", "file", "filename" -> "文件"
+    "command", "cmd" -> "命令"
+    "url", "uri" -> "地址"
+    "query", "keyword" -> "搜索"
+    "x", "y" -> key.uppercase()
+    else -> key
 }
 
 private fun riskLabel(risk: ToolRisk): String = when (risk) {
@@ -234,7 +292,20 @@ private fun riskLabel(risk: ToolRisk): String = when (risk) {
     ToolRisk.READ_ONLY -> "只读"
 }
 
-/** 把工具名翻成用户看得懂的动作。 */
+@Composable
+private fun riskColor(risk: ToolRisk) = when (risk) {
+    ToolRisk.IRREVERSIBLE, ToolRisk.SENSITIVE_WRITE -> MaterialTheme.colorScheme.error
+    ToolRisk.SENSITIVE_READ -> MaterialTheme.colorScheme.tertiary
+    ToolRisk.READ_ONLY -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+private fun riskContainer(risk: ToolRisk) = when (risk) {
+    ToolRisk.IRREVERSIBLE, ToolRisk.SENSITIVE_WRITE -> MaterialTheme.colorScheme.errorContainer
+    ToolRisk.SENSITIVE_READ -> MaterialTheme.colorScheme.tertiaryContainer
+    ToolRisk.READ_ONLY -> MaterialTheme.colorScheme.surfaceVariant
+}
+
 private fun toolLabel(name: String): String = when (name) {
     "launch_app" -> "打开应用"
     "tap_mark", "tap" -> "点击屏幕"

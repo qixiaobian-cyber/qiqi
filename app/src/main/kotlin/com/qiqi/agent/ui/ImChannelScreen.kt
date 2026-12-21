@@ -54,6 +54,9 @@ fun ImChannelScreen(
     /** 已存过密钥时为 true：重开页面不必重填也能直接启用。 */
     hasSecret: Boolean,
     bots: List<Bot>,
+    token: String,
+    secret: String,
+    onDrafts: (String, String) -> Unit,
     onSave: (ImAccount, token: String?, secret: String?) -> Unit,
     onDisconnect: () -> Unit,
     /** QQ 支持官方扫码绑定，不用手填 AppID/Secret。 */
@@ -61,8 +64,6 @@ fun ImChannelScreen(
     onBack: () -> Unit,
 ) {
     var accountId by remember(account?.accountId) { mutableStateOf(account?.accountId.orEmpty()) }
-    var token by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
     var botId by remember(account?.botId) { mutableStateOf(account?.botId) }
     var enabled by remember(account?.enabled) { mutableStateOf(account?.enabled ?: false) }
 
@@ -171,7 +172,7 @@ fun ImChannelScreen(
                     ImChannel.TELEGRAM -> {
                         ImSecretField(
                             value = token,
-                            onChange = { token = it.trim() },
+                            onChange = { onDrafts(it.trim(), secret) },
                             label = "Bot Token",
                             placeholder = "从 @BotFather 获取，如 123456:ABC-DEF…",
                         )
@@ -193,7 +194,7 @@ fun ImChannelScreen(
                         Spacer(Modifier.height(8.dp))
                         ImSecretField(
                             value = secret,
-                            onChange = { secret = it.trim() },
+                            onChange = { onDrafts(token, it.trim()) },
                             label = "ClientSecret",
                             placeholder = "开放平台管理端生成的密钥",
                         )

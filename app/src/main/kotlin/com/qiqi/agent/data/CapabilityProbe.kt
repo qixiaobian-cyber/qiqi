@@ -23,6 +23,7 @@ object CapabilityProbe {
             screenWidth = metrics.first,
             screenHeight = metrics.second,
             calendarReady = com.qiqi.agent.device.CalendarTools.ready(context),
+            usageAccessReady = com.qiqi.agent.device.UsageAccess.canRead(context),
         )
     }
 

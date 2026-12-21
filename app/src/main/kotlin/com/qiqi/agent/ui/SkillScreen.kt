@@ -54,6 +54,14 @@ fun SkillScreen(
     skills: List<Skill>,
     message: String?,
     busy: Boolean,
+    pasteOpen: Boolean,
+    onPasteOpen: (Boolean) -> Unit,
+    pasteDraft: String,
+    onPasteDraft: (String) -> Unit,
+    githubOpen: Boolean,
+    onGithubOpen: (Boolean) -> Unit,
+    githubDraft: String,
+    onGithubDraft: (String) -> Unit,
     onBack: () -> Unit,
     onImportZip: () -> Unit,
     onImportText: (String) -> Unit,
@@ -64,20 +72,15 @@ fun SkillScreen(
     onUninstall: (String) -> Unit,
     onOpen: (Skill) -> Unit,
 ) {
-    var pasting by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf("") }
-    var githubInput by remember { mutableStateOf(false) }
-    var githubUrl by remember { mutableStateOf("") }
-
-    if (githubInput) {
+    if (githubOpen) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { githubInput = false },
+            onDismissRequest = { onGithubOpen(false) },
             title = { Text("从 GitHub 安装", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
             text = {
                 Column {
                     BasicTextField(
-                        value = githubUrl,
-                        onValueChange = { githubUrl = it },
+                        value = githubDraft,
+                        onValueChange = onGithubDraft,
                         singleLine = true,
                         textStyle = TextStyle(
                             fontSize = 13.sp,
@@ -104,28 +107,28 @@ fun SkillScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = githubUrl.isNotBlank() && !busy,
+                    enabled = githubDraft.isNotBlank() && !busy,
                     onClick = {
-                        onImportGitHub(githubUrl.trim())
-                        githubInput = false
-                        githubUrl = ""
+                        onImportGitHub(githubDraft.trim())
+                        onGithubOpen(false)
+                        onGithubDraft("")
                     },
                 ) { Text(if (busy) "安装中…" else "安装") }
             },
             dismissButton = {
-                TextButton(onClick = { githubInput = false }) { Text("取消") }
+                TextButton(onClick = { onGithubOpen(false) }) { Text("取消") }
             },
         )
     }
 
-    if (pasting) {
+    if (pasteOpen) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .statusBarsPadding(),
         ) {
-            PageBar(title = "粘贴 SKILL.md", onBack = { pasting = false })
+            PageBar(title = "粘贴 SKILL.md", onBack = { onPasteOpen(false) })
 
             Column(
                 modifier = Modifier
@@ -141,7 +144,7 @@ fun SkillScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Box(modifier = Modifier.padding(14.dp)) {
-                        if (draft.isBlank()) {
+                        if (pasteDraft.isBlank()) {
                             Text(
                                 "把 SKILL.md 的内容整段粘进来，开头的 --- 和 name/description 要保留",
                                 fontSize = 13.sp,
@@ -149,8 +152,8 @@ fun SkillScreen(
                             )
                         }
                         BasicTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
+                            value = pasteDraft,
+                            onValueChange = onPasteDraft,
                             minLines = 14,
                             textStyle = TextStyle(
                                 fontSize = 12.sp,
@@ -165,11 +168,11 @@ fun SkillScreen(
 
                 PrimaryPill(
                     text = "安装",
-                    enabled = draft.isNotBlank(),
+                    enabled = pasteDraft.isNotBlank(),
                     onClick = {
-                        onImportText(draft)
-                        draft = ""
-                        pasting = false
+                        onImportText(pasteDraft)
+                        onPasteDraft("")
+                        onPasteOpen(false)
                     },
                 )
                 Spacer(Modifier.height(24.dp))
@@ -214,11 +217,11 @@ fun SkillScreen(
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PillButton("选文件安装", onClick = onImportZip)
-                        PillButton("粘贴内容") { pasting = true }
+                        PillButton("粘贴内容") { onPasteOpen(true) }
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PillButton("从 GitHub 安装") { githubInput = true }
+                        PillButton("从 GitHub 安装") { onGithubOpen(true) }
                     }
                     Spacer(Modifier.height(24.dp))
                 }

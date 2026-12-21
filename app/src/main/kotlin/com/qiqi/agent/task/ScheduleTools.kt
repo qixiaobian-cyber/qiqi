@@ -6,6 +6,9 @@ import com.qiqi.agent.core.model.ToolRisk
 import com.qiqi.agent.core.model.ToolSpec
 import com.qiqi.agent.core.tool.Tool
 import com.qiqi.agent.core.tool.ToolRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -40,6 +43,7 @@ class ScheduleTaskTool(
     private val context: Context,
     private val store: TaskStore,
     private val defaultSessionId: String?,
+    private val defaultBotId: String? = null,
 ) : Tool {
 
     override val spec = ToolSpec(
@@ -57,6 +61,11 @@ class ScheduleTaskTool(
 
             prompt 是到点后发给你的完整指令。执行时看不到当前对话，所以要写成
             独立能看懂的一句话，例如「提醒用户：该喝水了」。
+
+            notice 是到点直接弹给用户看的那句话，会原样出现在系统通知里。
+            它不会被模型再加工，所以要自己把话说完整，带上具体内容
+            （「今天多云转晴，18-26℃，记得带伞」），不要写「提醒用户喝水」这种
+            给自己看的指令。天气、日程这类需要先查再说的，现在就查好、把结论写进 notice。
         """.trimIndent(),
         parameters = buildJsonObject {
             put("type", "object")
@@ -68,6 +77,15 @@ class ScheduleTaskTool(
                 putJsonObject("prompt") {
                     put("type", "string")
                     put("description", "到点后发给你的完整提示词，要能脱离当前对话独立执行")
+                }
+                putJsonObject("notice") {
+                    put("type", "string")
+                    put("description", "到点直接弹给用户看的那句话，会被原样放进系统通知。" +
+                        "要写成用户能直接读懂的内容，不要写成给模型的指令")
+                }
+                putJsonObject("notice_title") {
+                    put("type", "string")
+                    put("description", "通知标题，短一些，例如「天气」「喝水」。不填用任务名")
                 }
                 putJsonObject("trigger") {
                     put("type", "string")
@@ -117,6 +135,7 @@ class ScheduleTaskTool(
                 buildJsonArray {
                     add(JsonPrimitive("name"))
                     add(JsonPrimitive("prompt"))
+                    add(JsonPrimitive("notice"))
                     add(JsonPrimitive("trigger"))
                 },
             )
@@ -129,6 +148,8 @@ class ScheduleTaskTool(
         val args = parseArgs(arguments)
         val name = args.str("name") ?: return err("缺少参数 name")
         val prompt = args.str("prompt") ?: return err("缺少参数 prompt")
+        val notice = args.str("notice").orEmpty()
+        val noticeTitle = args.str("notice_title").orEmpty()
         val trigger = when (args.str("trigger")) {
             "once" -> TaskTrigger.ONCE
             "daily" -> TaskTrigger.DAILY
@@ -138,13 +159,14 @@ class ScheduleTaskTool(
         }
 
         val now = System.currentTimeMillis()
-        val botId = args.str("bot_id")?.takeIf { it.isNotBlank() }?.let { requested ->
-            // id 不存在时直接拒绝，而不是默默回退：用户点名了 Bot，猜错执行者更糟
-            val exists = com.qiqi.agent.data.BotStore(context).load()
-                .bots.any { it.id == requested }
-            if (!exists) return err("没有 id 为 $requested 的 Bot，可先列出可选 Bot")
-            requested
+        val requestedBotId = args.str("bot_id")
+        val availableBotIds = if (requestedBotId == null) {
+            emptySet()
+        } else {
+            com.qiqi.agent.data.BotStore(context).load().bots.mapTo(mutableSetOf()) { it.id }
         }
+        val botId = resolveScheduleBotId(requestedBotId, defaultBotId, availableBotIds)
+            .getOrElse { return err(it.message ?: "bot_id 无效") }
         val task = when (trigger) {
             TaskTrigger.ONCE -> {
                 val delay = args.int("delay_minutes")
@@ -154,6 +176,8 @@ class ScheduleTaskTool(
                     id = UUID.randomUUID().toString(),
                     name = name,
                     prompt = prompt,
+                    notice = notice,
+                    noticeTitle = noticeTitle,
                     trigger = trigger,
                     runAt = now + delay * 60_000L,
                     sessionId = defaultSessionId,
@@ -170,6 +194,8 @@ class ScheduleTaskTool(
                     id = UUID.randomUUID().toString(),
                     name = name,
                     prompt = prompt,
+                    notice = notice,
+                    noticeTitle = noticeTitle,
                     trigger = trigger,
                     hour = hour,
                     minute = minute,
@@ -186,6 +212,8 @@ class ScheduleTaskTool(
                     id = UUID.randomUUID().toString(),
                     name = name,
                     prompt = prompt,
+                    notice = notice,
+                    noticeTitle = noticeTitle,
                     trigger = trigger,
                     intervalMinutes = minutes,
                     sessionId = defaultSessionId,
@@ -200,6 +228,8 @@ class ScheduleTaskTool(
                     id = UUID.randomUUID().toString(),
                     name = name,
                     prompt = prompt,
+                    notice = notice,
+                    noticeTitle = noticeTitle,
                     trigger = trigger,
                     event = event,
                     sessionId = defaultSessionId,
@@ -208,8 +238,46 @@ class ScheduleTaskTool(
             }
         }
 
-        store.save(task)
-        TaskScheduler.apply(context, task)
+        try {
+            store.save(task)
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                try {
+                    rollbackCreatedTask(task.id, cancelSchedule = false)?.let(cancelled::addSuppressed)
+                } catch (cleanupFailure: Exception) {
+                    cancelled.addSuppressed(cleanupFailure)
+                }
+            }
+            throw cancelled
+        } catch (failure: Exception) {
+            val cleanupFailure = rollbackCreatedTask(task.id, cancelSchedule = false)
+            return err(
+                "保存定时任务失败：${failure.message ?: failure.javaClass.simpleName}" +
+                    cleanupFailure?.let { "；清理失败：${it.message ?: it.javaClass.simpleName}" }.orEmpty(),
+            )
+        }
+
+        try {
+            TaskScheduler.applyAndAwait(context, task)
+            // 本地闹钟是主通道，这里只登记一份到服务器，用于开机后补投
+            CloudNoticeRelay(context).publish(task, task.nextRunAt())
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                try {
+                    rollbackCreatedTask(task.id, cancelSchedule = true)?.let(cancelled::addSuppressed)
+                } catch (cleanupFailure: Exception) {
+                    cancelled.addSuppressed(cleanupFailure)
+                }
+            }
+            throw cancelled
+        } catch (failure: Exception) {
+            val cleanupFailure = rollbackCreatedTask(task.id, cancelSchedule = true)
+            return err(
+                "加入系统调度失败：${failure.message ?: failure.javaClass.simpleName}" +
+                    if (cleanupFailure == null) "；已撤销任务保存。"
+                    else "；清理失败：${cleanupFailure.message ?: cleanupFailure.javaClass.simpleName}",
+            )
+        }
 
         val when_ = when (trigger) {
             TaskTrigger.ONCE -> task.formatFull(task.runAt)
@@ -228,7 +296,43 @@ class ScheduleTaskTool(
         )
     }
 
+    private suspend fun rollbackCreatedTask(taskId: String, cancelSchedule: Boolean): Exception? {
+        var failure: Exception? = null
+        var cancellation: CancellationException? = null
+        if (cancelSchedule) {
+            try {
+                TaskScheduler.cancelAndAwait(context, taskId)
+            } catch (cancelled: CancellationException) {
+                cancellation = cancelled
+            } catch (error: Exception) {
+                failure = error
+            }
+        }
+        try {
+            store.delete(taskId)
+        } catch (cancelled: CancellationException) {
+            if (cancellation == null) cancellation = cancelled else cancellation.addSuppressed(cancelled)
+        } catch (error: Exception) {
+            if (failure == null) failure = error else failure.addSuppressed(error)
+        }
+        cancellation?.let {
+            failure?.let(it::addSuppressed)
+            throw it
+        }
+        return failure
+    }
+
     private fun err(message: String) = ToolResult("", message, isError = true)
+}
+
+internal fun resolveScheduleBotId(
+    requestedBotId: String?,
+    defaultBotId: String?,
+    availableBotIds: Set<String>,
+): Result<String?> = if (requestedBotId != null && requestedBotId !in availableBotIds) {
+    Result.failure(IllegalArgumentException("没有 id 为 $requestedBotId 的 Bot，可先列出可选 Bot"))
+} else {
+    Result.success(requestedBotId ?: defaultBotId)
 }
 
 /** 列出已有任务，让模型在用户问「我有哪些提醒」时能答上来。 */
@@ -292,6 +396,7 @@ class CancelScheduledTaskTool(
             ?: return ToolResult("", "找不到 id 为 $id 的任务", isError = true)
         TaskScheduler.cancel(context, id)
         store.delete(id)
+        CloudNoticeRelay(context).withdraw(id)
         return ToolResult("", "已删除定时任务「${task.name}」。")
     }
 }
@@ -299,11 +404,17 @@ class CancelScheduledTaskTool(
 object ScheduleTools {
     /**
      * @param defaultSessionId AI 新建的任务默认投递到这个会话。
+     * @param defaultBotId AI 新建的任务默认用这个 Bot 身份执行。
      */
-    fun registry(context: Context, store: TaskStore, defaultSessionId: String?): ToolRegistry =
+    fun registry(
+        context: Context,
+        store: TaskStore,
+        defaultSessionId: String?,
+        defaultBotId: String? = null,
+    ): ToolRegistry =
         ToolRegistry(
             listOf(
-                ScheduleTaskTool(context, store, defaultSessionId),
+                ScheduleTaskTool(context, store, defaultSessionId, defaultBotId),
                 ListScheduledTasksTool(store),
                 CancelScheduledTaskTool(context, store),
             ),

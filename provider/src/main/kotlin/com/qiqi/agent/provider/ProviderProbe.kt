@@ -8,7 +8,6 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -37,7 +36,7 @@ class ProviderProbe(
 ) {
 
     /** 拉取模型列表。部分兼容端点不实现 /models，此时退回空列表并说明原因。 */
-    suspend fun fetchModels(profile: ProviderProfile): Result<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchModels(profile: ProviderProfile): Result<List<ModelMetadata>> = withContext(Dispatchers.IO) {
         val url = when (profile.protocol) {
             ProviderProtocol.OPENAI -> "${profile.baseUrl.trimEnd('/')}/models"
             ProviderProtocol.ANTHROPIC -> "${profile.baseUrl.trimEnd('/')}/models"
@@ -62,7 +61,7 @@ class ProviderProbe(
                         IllegalStateException(describeHttpError(response.code, body))
                     )
                 }
-                val models = parseModels(profile.protocol, body)
+                val models = parseModelMetadata(profile.protocol, body)
                 if (models.isEmpty()) {
                     Result.failure(IllegalStateException("该地址没有返回可用模型，请手动填写模型名"))
                 } else {
@@ -153,29 +152,6 @@ class ProviderProbe(
         }
         profile.headers.forEach { (k, v) -> header(k, v) }
         return this
-    }
-
-    private fun parseModels(protocol: ProviderProtocol, body: String): List<String> {
-        val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
-        return when (protocol) {
-            // OpenAI: {"data":[{"id":"..."}]}
-            ProviderProtocol.OPENAI -> root["data"]?.jsonArray
-                ?.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
-                .orEmpty()
-
-            // Anthropic: {"data":[{"id":"..."}]}
-            ProviderProtocol.ANTHROPIC -> root["data"]?.jsonArray
-                ?.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
-                .orEmpty()
-
-            // Gemini: {"models":[{"name":"models/gemini-1.5-pro"}]}
-            ProviderProtocol.GEMINI -> root["models"]?.jsonArray
-                ?.mapNotNull {
-                    it.jsonObject["name"]?.jsonPrimitive?.contentOrNull
-                        ?.removePrefix("models/")
-                }
-                .orEmpty()
-        }.distinct().sorted()
     }
 
     private fun describeHttpError(code: Int, body: String): String {

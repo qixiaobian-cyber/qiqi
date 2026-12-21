@@ -65,6 +65,7 @@ fun ProviderListScreen(
                 pickingFrom = null
             },
             onDismiss = { pickingFrom = null },
+            accepts = com.qiqi.agent.data.ModelRole.FAST::accepts,
         )
     }
     Scaffold(

@@ -51,6 +51,10 @@ fun CloudSyncScreen(
     meta: CloudSyncMeta?,
     busy: Boolean,
     message: String?,
+    email: String,
+    password: String,
+    code: String,
+    onDrafts: (String, String, String) -> Unit,
     onSendCode: (String) -> Unit,
     onRegister: (String, String, String) -> Unit,
     onLogin: (String, String) -> Unit,
@@ -59,9 +63,6 @@ fun CloudSyncScreen(
     onPull: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
     // 发码后 60 秒冷却
     var cooldown by remember { mutableStateOf(0) }
 
@@ -98,7 +99,7 @@ fun CloudSyncScreen(
                 )
                 OutlinedTextField(
                     value = email,
-                    onValueChange = { email = it },
+                    onValueChange = { onDrafts(it, password, code) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(AppRadius.Medium),
@@ -106,7 +107,7 @@ fun CloudSyncScreen(
                 )
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { onDrafts(email, it, code) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(AppRadius.Medium),
@@ -120,7 +121,7 @@ fun CloudSyncScreen(
                 ) {
                     OutlinedTextField(
                         value = code,
-                        onValueChange = { code = it.trim() },
+                        onValueChange = { onDrafts(email, password, it.trim()) },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         enabled = !busy,

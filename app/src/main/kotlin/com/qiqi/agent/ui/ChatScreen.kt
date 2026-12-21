@@ -3,18 +3,24 @@ package com.qiqi.agent.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +31,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,7 +45,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
@@ -62,11 +68,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -78,21 +88,30 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.draw.blur
 import dev.chrisbanes.haze.hazeSource
 import android.os.SystemClock
 import com.qiqi.agent.ui.theme.AppElevation
+import com.qiqi.agent.ui.theme.AppGlass
 import com.qiqi.agent.ui.theme.AppRadius
 import com.qiqi.agent.ui.theme.AssistantBubbleShape
 import com.qiqi.agent.ui.theme.UserBubbleShape
@@ -101,7 +120,8 @@ import com.qiqi.agent.ui.theme.userBubbleColor
 import com.qiqi.agent.ui.theme.LocalAppearance
 import com.qiqi.agent.ui.theme.ScrimNone
 import com.qiqi.agent.ui.theme.cardBorderStroke
-import com.qiqi.agent.ui.theme.liquidGlass
+import com.qiqi.agent.ui.theme.controlSurface
+import com.qiqi.agent.ui.theme.glassPane
 import com.qiqi.agent.ui.theme.solidPanel
 import com.qiqi.agent.ui.ProfileAvatar
 import androidx.lifecycle.Lifecycle
@@ -109,8 +129,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qiqi.agent.core.loop.ApprovalDecision
-import com.qiqi.agent.core.model.ToolRisk
 import com.qiqi.agent.data.PendingAttachment
+import com.qiqi.agent.data.ConversationReferences
 import com.qiqi.agent.data.Bot
 import com.qiqi.agent.data.AppProfile
 import com.qiqi.agent.skill.Skill
@@ -119,6 +139,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置。
+    // 必须放在下面三个全屏浮层的 early return 之前：从供应商编辑页 pop 回来时这里不重建，位置才不丢。
+    val settingsScroll = rememberScrollState()
 
     // 首次启动的账号页：优先级最高，跳过或登录后不再出现
     if (state.showWelcome) {
@@ -142,6 +166,15 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
     if (modelDraft != null) {
         ModelEditScreen(
             model = modelDraft,
+            original = state.modelOriginal,
+            extraBodyDraft = state.modelExtraBodyDraft,
+            onExtraBodyDraft = viewModel::setModelExtraBodyDraft,
+            modelTab = state.providerModelTab,
+            onModelTab = viewModel::setProviderModelTab,
+            onChange = viewModel::updateModelDraft,
+            detecting = state.modelDetecting,
+            detectMessage = state.modelDetectMessage,
+            onDetect = viewModel::detectModelSettings,
             onCancel = viewModel::discardModelEdit,
             onConfirm = viewModel::confirmModelEdit,
         )
@@ -157,8 +190,18 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
             onFetchModels = viewModel::fetchModels,
             onTest = viewModel::testConnection,
             onSave = viewModel::saveProvider,
+            onSaveAndBack = viewModel::saveProviderAndClose,
+            hasChanges = draft.configuration() != state.providerBaseline,
+            active = state.modelDraft == null,
+            modelListIndex = state.providerModelListIndex,
+            modelListOffset = state.providerModelListOffset,
+            modelQuery = state.providerModelQuery,
+            onModelListPosition = viewModel::setProviderModelListPosition,
+            onModelQuery = viewModel::setProviderModelQuery,
             onEditModel = viewModel::editModel,
             onAddNewModel = viewModel::addNewModel,
+            tab = state.providerEditTab,
+            onTab = viewModel::setProviderEditTab,
         )
         return
     }
@@ -186,19 +229,15 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
         return
     }
 
-    // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置
-    val settingsScroll = rememberScrollState()
     AnimatedContent(
         targetState = screen,
         transitionSpec = {
-            (fadeIn(tween(180)) +
-                slideInHorizontally(initialOffsetX = { it / 18 }, animationSpec = tween(240)) +
-                scaleIn(initialScale = 0.985f, animationSpec = tween(220)))
+            (fadeIn(tween(160)) +
+                slideInHorizontally(initialOffsetX = { it / 24 }, animationSpec = tween(220, easing = FastOutSlowInEasing)))
                 .togetherWith(
-                    fadeOut(tween(130)) +
-                        slideOutHorizontally(targetOffsetX = { -it / 22 }, animationSpec = tween(180)) +
-                        scaleOut(targetScale = 0.99f, animationSpec = tween(180)),
-                )
+                    fadeOut(tween(110)) +
+                        slideOutHorizontally(targetOffsetX = { -it / 30 }, animationSpec = tween(160, easing = FastOutSlowInEasing)),
+                ).using(null)
         },
         label = "pageTransition",
     ) { targetScreen ->
@@ -312,6 +351,10 @@ private fun PageContent(
 
         Screen.Env -> EnvScreen(
             vars = state.envVars,
+            newKey = state.envKeyDraft,
+            onNewKey = { viewModel.setEnvDrafts(it, state.envValueDraft) },
+            newValue = state.envValueDraft,
+            onNewValue = { viewModel.setEnvDrafts(state.envKeyDraft, it) },
             onSave = viewModel::saveEnvVars,
             onBack = viewModel::back,
         )
@@ -321,6 +364,10 @@ private fun PageContent(
             meta = state.cloudMeta,
             busy = state.cloudBusy,
             message = state.cloudMessage,
+            email = state.cloudEmailDraft,
+            password = state.cloudPasswordDraft,
+            code = state.cloudCodeDraft,
+            onDrafts = viewModel::setCloudDrafts,
             onSendCode = viewModel::sendCloudCode,
             onRegister = viewModel::cloudRegister,
             onLogin = viewModel::cloudLogin,
@@ -335,6 +382,8 @@ private fun PageContent(
             filesSelected = state.backupFiles,
             running = state.backupRunning,
             message = state.backupMessage,
+            tab = state.backupTab,
+            onTab = viewModel::setBackupTab,
             onToggleChat = viewModel::setBackupChat,
             onToggleFiles = viewModel::setBackupFiles,
             onExport = viewModel::startBackupExport,
@@ -354,6 +403,10 @@ private fun PageContent(
             groups = state.engineGroups,
             query = state.engineQuery,
             onQuery = viewModel::setEngineQuery,
+            addText = state.memoryAddText,
+            onAddText = viewModel::setMemoryAddText,
+            editText = state.memoryEditText,
+            onEditText = viewModel::setMemoryEditText,
             onAdd = viewModel::addEngineMemory,
             onEdit = viewModel::editEngineMemory,
             onGraph = viewModel::openMemoryGraph,
@@ -408,8 +461,9 @@ private fun PageContent(
             onOpenBookmarks = viewModel::openBrowserBookmarks,
             onOpenHistory = viewModel::openBrowserHistory,
             onOpenSettings = viewModel::openBrowserSettings,
+            draft = state.browserUrlDraft,
+            onDraft = viewModel::setBrowserUrlDraft,
         )
-
         Screen.BrowserTabs -> BrowserTabsScreen(
             tabs = state.browserPage.tabs,
             activeId = state.browserPage.activeTabId,
@@ -525,6 +579,9 @@ private fun PageContent(
                     account = state.im.account(channel.id),
                     hasSecret = channel.id in state.imSecretChannels,
                     bots = state.bots,
+                    token = state.imTokenDraft,
+                    secret = state.imSecretDraft,
+                    onDrafts = viewModel::setImDrafts,
                     onSave = viewModel::saveImAccount,
                     onDisconnect = { viewModel.disconnectImChannel(channel.id) },
                     onScan = {
@@ -695,6 +752,7 @@ private fun PageContent(
                     skillCount = state.skills.count { it.enabled },
                     onBack = viewModel::back,
                     onBasics = { viewModel.openBotEditor(bot.id) },
+                    onLook = { viewModel.openBotLook(bot.id) },
                     onEvolve = { viewModel.openBotEvolve(bot.id) },
                     onEvolveToggle = { viewModel.setBotEvolveEnabled(bot.id, it) },
                     onMemory = { viewModel.openBotMemory(bot.id) },
@@ -710,6 +768,90 @@ private fun PageContent(
                     onMcp = { viewModel.openBotMcp(bot.id) },
                     onSkills = { viewModel.openBotSkills(bot.id) },
                     onShare = { viewModel.shareBot(bot.id) },
+                )
+            }
+        }
+
+        is Screen.BotProfile -> {
+            val bot = state.bots.firstOrNull { it.id == screen.botId }
+            if (bot == null) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.back() }
+            } else {
+                BotProfileScreen(
+                    bot = bot,
+                    mood = state.faceMood,
+                    pane = state.botProfilePane,
+                    onPane = viewModel::setBotProfilePane,
+                    tasks = state.tasks.filter { it.botId == bot.id },
+                    soulUpdatedAt = botFileStamp(viewModel, bot.id, soul = true),
+                    memoryUpdatedAt = botFileStamp(viewModel, bot.id, soul = false),
+                    onClose = viewModel::back,
+                    onShare = { viewModel.shareBot(bot.id) },
+                    onRename = { viewModel.openBotRename(bot.id) },
+                    onPickAvatar = { viewModel.pickBotAvatarFor(bot.id) },
+                    onOpenLook = { viewModel.openBotLook(bot.id) },
+                    onOpenTasks = { viewModel.openTasks() },
+                    onEditSoul = { viewModel.openBotSoul(bot.id) },
+                    onEditMemory = { viewModel.openBotMemory(bot.id) },
+                    onManagePermissions = { viewModel.openBotSettings(bot.id) },
+                )
+            }
+        }
+
+        is Screen.BotLook -> {
+            val bot = state.bots.firstOrNull { it.id == screen.botId }
+            if (bot == null) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.back() }
+            } else {
+                BotLookScreen(
+                    bot = bot,
+                    prompt = state.botLookPrompt,
+                    onPrompt = viewModel::setBotLookPrompt,
+                    style = state.botLookStyle,
+                    onStyle = viewModel::setBotLookStyle,
+                    slots = state.faceSlots,
+                    drawing = state.faceDrawing,
+                    moodDone = state.faceMoodDone,
+                    moodTotal = state.faceMoodTotal,
+                    currentMood = state.faceMood,
+                    modelOptions = FaceImageGen.imageModels(state.providers.profiles),
+                    selectedModel = state.faceProviderId?.let { id ->
+                        state.faceModel?.let { model ->
+                            FaceImageGen.imageModels(state.providers.profiles)
+                                .firstOrNull { it.providerId == id && it.model == model }
+                        }
+                    },
+                    faceMessage = state.faceMessage,
+                    ownClipExists = com.qiqi.agent.data.BotFiles.ownClip(
+                        androidx.compose.ui.platform.LocalContext.current,
+                        bot.id,
+                    ).exists(),
+                    clipMessage = state.faceClipMessage,
+                    clipStage = state.faceClipStage,
+                    motionBusy = state.faceMotionBusy,
+                    motionProgress = state.faceMotionProgress,
+                    videoModelLabel = state.roles.videoProviderId?.let { providerId ->
+                        val name = state.providers.profiles.firstOrNull { it.id == providerId }?.name
+                        state.roles.videoModel?.let { model -> listOfNotNull(name, model).joinToString(" · ") }
+                    },
+                    onDraw = { viewModel.drawFaceCandidates(bot.id) },
+                    onAdopt = { index -> viewModel.adoptFaceCandidate(bot.id, index) },
+                    onSelectModel = viewModel::selectFaceModel,
+                    onManageProviders = viewModel::openProviders,
+                    onDismissMessage = viewModel::dismissFaceMessage,
+                    onPickVideo = { viewModel.pickFaceClip(bot.id, null) },
+                    onPickStateVideo = { mood -> viewModel.pickFaceClip(bot.id, mood) },
+                    onClearVideo = { viewModel.clearFaceClip(bot.id, null) },
+                    onConfirmClip = viewModel::confirmFaceClip,
+                    onDiscardClip = viewModel::discardFaceClip,
+                    onExportGallery = { viewModel.exportFaceGallery(bot.id) },
+                    onGenerateMotions = { viewModel.generateFaceMotions(bot.id) },
+                    onCancelMotions = viewModel::cancelFaceMotions,
+                    onSelectVideoModel = {
+                        viewModel.openModelRolePicker(com.qiqi.agent.data.ModelRole.VIDEO)
+                    },
+                    onBack = viewModel::back,
+                    onPickAvatar = { viewModel.pickBotAvatarFor(bot.id) },
                 )
             }
         }
@@ -835,6 +977,7 @@ private fun PageContent(
 
         is Screen.BotTools -> {
             val bot = state.bots.firstOrNull { it.id == screen.botId }
+            val context = androidx.compose.ui.platform.LocalContext.current
             if (bot == null) {
                 androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.back() }
             } else {
@@ -842,7 +985,11 @@ private fun PageContent(
                     bot = bot,
                     deviceReady = state.canControlDevice,
                     calendarReady = state.capabilities.calendarReady,
+                    screenTimeReady = state.capabilities.usageAccessReady,
                     onBack = viewModel::back,
+                    onOpenUsageAccess = {
+                        com.qiqi.agent.device.UsageAccess.openSettings(context)
+                    },
                     onToggle = { key, on -> viewModel.setBotTool(bot.id, key, on) },
                 )
             }
@@ -889,6 +1036,8 @@ private fun PageContent(
         Screen.Mcp -> McpScreen(
             servers = state.mcpServers,
             status = state.mcpStatus,
+            tab = state.mcpTab,
+            onTab = viewModel::setMcpTab,
             onBack = viewModel::closeMcp,
             onAdd = viewModel::addMcpServer,
             onRemove = viewModel::removeMcpServer,
@@ -901,6 +1050,11 @@ private fun PageContent(
             onSave = viewModel::saveTask,
             onDelete = viewModel::deleteTask,
             onRunNow = viewModel::runTaskNow,
+            currentSessionId = state.currentSessionId,
+            onOpenBackground = viewModel::openBackgroundRun,
+            onRestoreSchedule = viewModel::restoreTaskSchedules,
+            draft = state.taskEditorDraft,
+            onDraft = viewModel::setTaskEditorDraft,
         )
 
         Screen.Voice -> VoiceScreen(
@@ -919,6 +1073,14 @@ private fun PageContent(
                     skills = state.skills,
                     message = state.skillMessage,
                     busy = state.skillBusy,
+                    pasteOpen = state.skillPasteOpen,
+                    onPasteOpen = viewModel::setSkillPasteOpen,
+                    pasteDraft = state.skillPasteDraft,
+                    onPasteDraft = viewModel::setSkillPasteDraft,
+                    githubOpen = state.skillGithubOpen,
+                    onGithubOpen = viewModel::setSkillGithubOpen,
+                    githubDraft = state.skillGithubDraft,
+                    onGithubDraft = viewModel::setSkillGithubDraft,
                     onBack = viewModel::back,
                     onImportZip = viewModel::pickSkillFile,
                     onImportText = viewModel::installSkillText,
@@ -949,6 +1111,11 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
+    // 进聊天页先认下当前会话：滚动位置归属于它，否则会串到上一个会话
+    LaunchedEffect(state.currentSessionId) {
+        viewModel.adoptChatScrollSession(state.currentSessionId)
+    }
+
     // Activity 退后台时输入框仍持有焦点，系统回前台会恢复 IME。退到后台先清掉焦点，
     // 这样重新打开七七时保持安静，用户点输入栏后才拉起键盘。
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -965,6 +1132,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
     var modelSheetOpen by remember { mutableStateOf(false) }
     var goalOpen by remember { mutableStateOf(false) }
+    var clearHistoryOpen by remember { mutableStateOf(false) }
     var goalText by remember { mutableStateOf("") }
     // 「+」菜单提在页面层：面板要和聊天内容共享 HazeState 才能做出背景模糊
     var composerMenuOpen by remember { mutableStateOf(false) }
@@ -1016,32 +1184,30 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .imePadding(),
     ) {
-        ChatBackground(state.appearance)
+        // 顶栏与输入栏是浮层，消息要从它们下方穿过去，玻璃才有东西可模糊。
+        // 两个高度靠测量得到，再用作列表的上下内边距，避免内容被遮住。
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        var topBarHeight by remember { androidx.compose.runtime.mutableStateOf(0.dp) }
+        var bottomHeight by remember { androidx.compose.runtime.mutableStateOf(0.dp) }
 
-        Column(modifier = Modifier.fillMaxSize().imePadding().hazeSource(hazeState)) {
-            ChatTopBar(
-                state = state,
-                onMenu = {
-                    dismissKeyboard()
-                    scope.launch { drawerState.open() }
-                },
-                // 顶栏胶囊：Bot 和群聊都在这个面板里切
-                onBot = viewModel::openBotSwitcher,
-                onMore = viewModel::openSessionMenu,
-                onContext = viewModel::tapContextRing,
-            )
+        Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
+            ChatBackground(state.appearance)
 
-            if (state.tempChat) TempChatHint()
-
-            if (state.messages.isEmpty()) {
+            if (state.restoringSession && state.messages.isEmpty()) {
+                // 同步恢复失败（首次启动、旧会话被删）时短暂等协程补上，
+                // 这里不画空状态，也不画欢迎页，避免闪一下。
+                Box(Modifier.fillMaxSize())
+            } else if (state.messages.isEmpty()) {
                 EmptyState(
                     needsSetup = state.needsSetup,
                     onSetup = viewModel::openProviders,
                     appName = state.appName,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxSize()
+                        .padding(top = topBarHeight, bottom = bottomHeight)
                         .pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) },
                 )
             } else {
@@ -1069,12 +1235,52 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     running = state.isRunning,
                     highlightId = state.highlightMessageId,
                     onHighlightShown = viewModel::clearHighlight,
+                    sessionId = state.currentSessionId,
+                    initialIndex = state.chatScrollIndex,
+                    initialOffset = state.chatScrollOffset,
+                    initialIndexSessionId = state.chatScrollSessionId,
+                    onSaveScroll = { index, offset ->
+                        viewModel.saveChatScroll(state.currentSessionId, index, offset)
+                    },
+                    collapsedTurns = state.collapsedTurns,
+                    onToggleTurn = viewModel::toggleTurnCollapsed,
+                    topInset = topBarHeight,
+                    bottomInset = bottomHeight,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxSize()
                         .pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) },
                 )
             }
+        }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onSizeChanged { topBarHeight = with(density) { it.height.toDp() } },
+        ) {
+            Column {
+                ChatTopBar(
+                    state = state,
+                    hazeState = hazeState,
+                    onMenu = {
+                        dismissKeyboard()
+                        scope.launch { drawerState.open() }
+                    },
+                    // 顶栏胶囊：Bot 和群聊都在这个面板里切
+                    onBot = viewModel::openBotSwitcher,
+                    onProfile = viewModel::openActiveBotProfile,
+                    onMore = viewModel::openSessionMenu,
+                )
+                if (state.tempChat) TempChatHint()
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { bottomHeight = with(density) { it.height.toDp() } },
+        ) {
             state.error?.let { ErrorBar(it, onDismiss = viewModel::dismissError) }
 
             state.contextGuard?.let { guard ->
@@ -1096,20 +1302,22 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
             Composer(
                 state = state,
+                hazeState = hazeState,
                 onMenuOpenChange = { composerMenuOpen = it },
                 onChange = viewModel::updateInput,
                 onSend = viewModel::send,
-                onCancel = viewModel::cancelRun,
-                onTogglePause = viewModel::togglePause,
                 onRemoveAttachment = viewModel::removeAttachment,
                 onClearQuote = viewModel::clearQuote,
-                onClearConversationQuote = viewModel::clearConversationQuote,
+                onPickConversation = viewModel::pickQuoteConversation,
+                onDismissConversations = viewModel::closeQuotePicker,
+                onRemoveConversation = viewModel::removeConversationRef,
                 onClearPlan = viewModel::togglePlanMode,
                 onEditGoal = {
                     goalText = state.goal.orEmpty()
                     goalOpen = true
                 },
                 onClearGoal = viewModel::clearGoal,
+                onContext = viewModel::tapContextRing,
             )
         }
 
@@ -1125,7 +1333,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     ComposerAction.CAMERA -> viewModel.takePhoto()
                     ComposerAction.PHOTO -> viewModel.pickPhoto()
                     ComposerAction.FILE -> viewModel.pickFile()
-                    ComposerAction.QUOTE -> viewModel.openQuotePicker()
+                    ComposerAction.QUOTE -> viewModel.beginConversationMention()
                     // 技能与应用都是二级面板，不会走到这里
                     ComposerAction.SKILLS -> Unit
                     ComposerAction.APPS -> Unit
@@ -1141,6 +1349,40 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
             },
             onDismiss = { composerMenuOpen = false },
         )
+
+        if (state.mainSessionDeleteBlocked) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissMainSessionDeleteBlocked,
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("主对话不能删除") },
+                text = {
+                    Text("这是当前 Bot 的主对话。请先在 Bot 设置里把主对话换成另一个会话，再删除这个。")
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissMainSessionDeleteBlocked) { Text("知道了") }
+                },
+            )
+        }
+
+        if (clearHistoryOpen) {
+            AlertDialog(
+                onDismissRequest = { clearHistoryOpen = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("清空聊天记录") },
+                text = {
+                    Text("将永久删除这个对话的全部聊天记录和附件，且无法恢复。助手的人设与长期记忆会保留。")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        clearHistoryOpen = false
+                        viewModel.clearCurrentHistory()
+                    }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { clearHistoryOpen = false }) { Text("取消") }
+                },
+            )
+        }
 
         if (goalOpen) {
             GoalDialog(
@@ -1163,6 +1405,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     modelSheetOpen = false
                 },
                 onDismiss = { modelSheetOpen = false },
+                accepts = com.qiqi.agent.data.ModelRole.FAST::accepts,
             )
         }
 
@@ -1202,14 +1445,18 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
         if (state.sessionMenuOpen) {
             SessionMenu(
+                hazeState = hazeState,
                 onDismiss = viewModel::closeSessionMenu,
-                onNewChat = viewModel::newSession,
                 onFind = viewModel::openFind,
                 onPickModel = { viewModel.closeSessionMenu(); modelSheetOpen = true },
                 onBrowser = viewModel::openBrowser,
                 onTerminal = viewModel::openTerminal,
                 onProcesses = viewModel::openProcessList,
-                onDelete = viewModel::deleteCurrentSession,
+                canClearHistory = state.currentSessionId != null && !state.isGroupChat,
+                onClearHistory = {
+                    viewModel.closeSessionMenu()
+                    clearHistoryOpen = true
+                },
             )
         }
 
@@ -1220,6 +1467,8 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 summaryUpTo = state.summaryUpTo,
                 onCompress = viewModel::compressContext,
                 onDismiss = viewModel::closeContextSheet,
+                hazeState = hazeState,
+                bottomInset = bottomHeight,
             )
         }
 
@@ -1249,22 +1498,13 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
             )
         }
 
-        // 引用对话：选另一条会话带进输入栏
-        if (state.quotePickerOpen) {
-            QuotePickerSheet(
-                conversations = state.quoteConversations,
-                onPick = viewModel::pickQuoteConversation,
-                onDismiss = viewModel::closeQuotePicker,
-            )
-        }
-
         // 长按用户消息的菜单
         val userMenuMessage = state.userMenuMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
         if (userMenuMessage != null) {
             UserMessageSheet(
                 canResend = !state.isRunning,
                 onResend = { viewModel.resendMessage(userMenuMessage.id) },
-                onEdit = { viewModel.editMessage(userMenuMessage.id) },
+                onEdit = { viewModel.editMessageInNewConversation(userMenuMessage.id) },
                 onCopy = { viewModel.closeUserMessageMenu(); viewModel.copyMessage(userMenuMessage.text) },
                 onShare = { viewModel.closeUserMessageMenu(); viewModel.shareMessage(userMenuMessage.text) },
                 onFavorite = { viewModel.favoriteMessage(userMenuMessage.id) },
@@ -1285,14 +1525,15 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     }
 }
 
-/** 顶栏：左侧菜单、中间当前 Bot 胶囊（点开切换）、右侧上下文环与更多。 */
+/** 顶栏：左侧菜单、中间当前 Bot 胶囊（点开切换）、右侧更多。 */
 @Composable
 private fun ChatTopBar(
     state: ChatUiState,
+    hazeState: dev.chrisbanes.haze.HazeState,
     onMenu: () -> Unit,
     onBot: () -> Unit,
+    onProfile: () -> Unit,
     onMore: () -> Unit,
-    onContext: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1300,96 +1541,68 @@ private fun ChatTopBar(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = CircleShape,
-            modifier = Modifier.size(48.dp).rowPress(onMenu),
+        Box(
+            modifier = Modifier.size(48.dp)
+                .controlSurface(corner = 24.dp, hazeState = hazeState)
+                .rowPress(onMenu),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                QiIcon(QiIcon.Menu, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-
-        Spacer(Modifier.width(10.dp))
-
-        // 按内容撑开，最多 200dp：够放 5 个汉字的名字，再长才省略。
-        // 之前用 weight(1f) 与右侧 Spacer 平分剩余空间，三个字都放不下。
-        Row(
-            modifier = Modifier
-                .widthIn(max = 200.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .clickable(onClick = onBot)
-                .padding(start = 7.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val bot = state.activeBot
-            if (state.isGroupChat) {
-                val members = state.groupMembers
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    members.take(3).forEachIndexed { index, member ->
-                        Box(modifier = Modifier.padding(start = if (index == 0) 0.dp else 0.dp)) {
-                            BotAvatar(member, 26.dp)
-                        }
-                        Spacer(Modifier.width(2.dp))
-                    }
-                }
-            } else if (bot != null) {
-                BotAvatar(bot, 30.dp)
-            } else {
-                DefaultBotAvatar()
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = state.chatTitle,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            QiIcon(QiIcon.Menu, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
         }
 
         Spacer(Modifier.weight(1f))
 
-        Spacer(Modifier.width(10.dp))
-
-        // 上下文环放在「…」左边同一个白色胶囊里，两块各自可点
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
+        // 中间：上面头像（点头像进详情），下面名字胶囊（点名字切 Bot）
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val bot = state.activeBot
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .rowPress(onContext),
+                    .size(56.dp)
+                    .controlSurface(corner = 28.dp, hazeState = hazeState)
+                    .rowPress(onProfile),
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    // 运行中先给状态，用多少上下文等停下来再看
-                    state.isRunning && !state.paused -> CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    state.isRunning -> QiIcon(
-                        QiIcon.Pause,
-                        size = 14.dp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    state.currentSessionId == null -> TempChatRing(state.tempChat)
-                    else -> ContextRing(state.contextUsage?.ratio ?: 0f)
+                if (state.isGroupChat) {
+                    val members = state.groupMembers
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        members.take(2).forEach { member -> BotAvatar(member, 20.dp) }
+                    }
+                } else if (bot != null) {
+                    // 头像会跟着当前状态动：干活中点头、等你回复歪头、搞定弹一下
+                    BotFace(bot = bot, mood = state.faceMood, size = 48.dp)
+                } else {
+                    DefaultBotAvatar()
                 }
             }
-            Box(
+            Spacer(Modifier.height(4.dp))
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
-                    .rowPress(onMore),
-                contentAlignment = Alignment.Center,
+                    .widthIn(max = 180.dp)
+                    .controlSurface(corner = 12.dp, hazeState = hazeState)
+                    .clickable(onClick = onBot)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                QiIcon(QiIcon.More, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    text = state.chatTitle,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .controlSurface(corner = 24.dp, hazeState = hazeState)
+                .rowPress(onMore),
+            contentAlignment = Alignment.Center,
+        ) {
+            QiIcon(QiIcon.More, size = 19.dp, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -1742,7 +1955,7 @@ private fun CircleButton(
                 if (tonal) Modifier
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.secondaryContainer)
-                else Modifier.liquidGlass(corner = size / 2, alpha = 0.72f, elevation = 6.dp)
+                else Modifier.controlSurface(corner = size / 2, alpha = 0.72f, elevation = 6.dp)
             )
             .rowPress(onClick),
         contentAlignment = Alignment.Center,
@@ -1750,67 +1963,219 @@ private fun CircleButton(
 }
 
 @Composable
+private fun PlanModeButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    /** 放在实心输入面板内部时传 true：不画自己的底，只画激活态的深底。 */
+    insidePanel: Boolean = false,
+) {
+    // 开启时整颗反色（深底白字），关闭时只留字，状态一眼可辨
+    val fill = if (active) MaterialTheme.colorScheme.onSurface else Color.Transparent
+    val ink = if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .width(64.dp)
+            .then(
+                when {
+                    active -> Modifier.clip(CircleShape).background(fill)
+                    insidePanel -> Modifier
+                    else -> Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surface)
+                }
+            )
+            .rowPress(onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        QiIcon(QiIcon.List, size = 16.dp, color = ink)
+        Text("计划", fontSize = 12.sp, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal, color = ink)
+    }
+}
+
+@Composable
 private fun SessionMenu(
+    hazeState: dev.chrisbanes.haze.HazeState,
     onDismiss: () -> Unit,
-    onNewChat: () -> Unit,
     onFind: () -> Unit,
     onPickModel: () -> Unit,
     onBrowser: () -> Unit,
     onTerminal: () -> Unit,
     onProcesses: () -> Unit,
-    onDelete: () -> Unit,
+    canClearHistory: Boolean,
+    onClearHistory: () -> Unit,
 ) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val items = remember(canClearHistory) {
+        buildList {
+            add(Triple(QiIcon.Search, "在聊天中查找", false))
+            add(Triple(QiIcon.Sparkle, "切换模型", false))
+            add(Triple(QiIcon.Browser, "打开浏览器", false))
+            add(Triple(QiIcon.Terminal, "打开终端", false))
+            add(Triple(QiIcon.List, "后台进程", false))
+            if (canClearHistory) add(Triple(QiIcon.Trash, "清空聊天记录", true))
+        }
+    }
+    val rowHeight = 48.dp
+    val rowHeightPx = with(density) { rowHeight.toPx() }
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    var dragStart by remember { mutableStateOf(Offset.Zero) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var menuWidthPx by remember { mutableFloatStateOf(0f) }
+
+    fun totalHeight() = rowHeightPx * items.size
+    fun indexAt(y: Float): Int = (y / rowHeightPx).toInt().coerceIn(0, items.lastIndex)
+    fun highlightTop(): Float {
+        if (dragIndex < 0) return 0f
+        val maxTop = (totalHeight() - rowHeightPx).coerceAtLeast(0f)
+        return ((dragIndex * rowHeightPx) + dragOffset.y).coerceIn(0f, maxTop)
+    }
+    fun insideMenu(): Boolean {
+        val fx = dragStart.x + dragOffset.x
+        val fy = dragStart.y + dragOffset.y
+        return fx in 0f..(if (menuWidthPx > 0f) menuWidthPx else Float.MAX_VALUE) &&
+            fy in 0f..totalHeight()
+    }
+    fun highlightedIndex(): Int =
+        if (dragIndex < 0 || !insideMenu()) -1 else indexAt(highlightTop() + rowHeightPx / 2f)
+
+    fun fire(index: Int) {
+        when (index) {
+            0 -> onFind()
+            1 -> onPickModel()
+            2 -> onBrowser()
+            3 -> onTerminal()
+            4 -> onProcesses()
+            5 -> if (canClearHistory) onClearHistory()
+        }
+    }
+
+    val highlightIndex = highlightedIndex()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ScrimNone)
-            .clickable(onClick = onDismiss),
+            // 点空白处关；往任一方向滑到空白处松手也关。
+            // 子层（菜单项）消费掉的点击 up 为 null，不能关。
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation()
+                    if (up != null) onDismiss()
+                }
+            },
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 64.dp, end = 16.dp)
-                .width(240.dp)
-                // 实心白面板：不再透出背后内容，靠柔和外阴影立起来
-                .shadow(18.dp, RoundedCornerShape(AppRadius.XLarge), clip = false)
-                .clip(RoundedCornerShape(AppRadius.XLarge))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(vertical = 10.dp),
+                .padding(top = 62.dp, end = 16.dp)
+                .width(208.dp)
+                .onSizeChanged { menuWidthPx = it.width.toFloat() }
+                .then(
+                    if (LocalAppearance.current.glass) Modifier
+                        .glassPane(
+                            hazeState = hazeState,
+                            corner = AppRadius.Large,
+                            tintAlpha = AppGlass.AlphaMenu,
+                            elevation = 10.dp,
+                        )
+                    else Modifier
+                        .shadow(16.dp, RoundedCornerShape(AppRadius.Large), clip = false)
+                        .clip(RoundedCornerShape(AppRadius.Large))
+                        .background(MaterialTheme.colorScheme.surface)
+                ),
         ) {
-            MenuRow(QiIcon.Pencil, "开启新聊天", onNewChat)
-            MenuRow(QiIcon.Search, "在聊天中查找", onFind)
-            MenuRow(QiIcon.Sparkle, "切换模型", onPickModel)
-            MenuRow(QiIcon.Browser, "打开浏览器", onBrowser)
-            MenuRow(QiIcon.Terminal, "打开终端", onTerminal)
-            MenuRow(QiIcon.List, "后台进程", onProcesses)
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-            )
-            MenuRow(QiIcon.Trash, "删除对话", onDelete, isDestructive = true)
+            // 长按高光：与「+」菜单同一套手感，垫在文字下面
+            if (highlightIndex >= 0) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(0, highlightTop().roundToInt()) }
+                        .padding(horizontal = 6.dp)
+                        .fillMaxWidth()
+                        .height(rowHeight)
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                            RoundedCornerShape(AppRadius.Small),
+                        ),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(items) {
+                        awaitEachGesture {
+                            // 必须 requireUnconsumed = false：
+                            // 菜单行自身带 clickable，down 已被它消费掉，
+                            // 默认要求未消费的话这里永远等不到，长按与点击全部失效。
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // 消费 down：否则遮罩层也会收到这次点击并立即关掉菜单
+                            down.consume()
+                            val startIndex = indexAt(down.position.y)
+                            val longPress = awaitLongPressOrCancellation(down.id)
+                            if (longPress != null) {
+                                dragIndex = startIndex
+                                dragStart = longPress.position
+                                dragOffset = Offset.Zero
+                                var released = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        released = true
+                                        break
+                                    }
+                                    dragOffset += Offset(change.positionChange().x, change.positionChange().y)
+                                    change.consume()
+                                }
+                                val target = if (released) highlightedIndex() else -1
+                                dragIndex = -1
+                                dragOffset = Offset.Zero
+                                if (target >= 0) fire(target)
+                            } else {
+                                val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                                val moved = up != null &&
+                                    (up.position - down.position).getDistance() > viewConfiguration.touchSlop
+                                if (up != null && up.changedToUpIgnoreConsumed() && !moved) fire(startIndex)
+                            }
+                        }
+                    }
+                    .padding(vertical = 6.dp),
+            ) {
+                items.forEachIndexed { index, item ->
+                    if (item.third && index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
+                    // 点击与长按统一由外层 Column 的手势处理，
+                    // 行内再挂 clickable 会先消费 down，把外层手势挂死。
+                    MenuRow(item.first, item.second, isDestructive = item.third)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun MenuRow(icon: QiIcon, label: String, onClick: () -> Unit, isDestructive: Boolean = false) {
+private fun MenuRow(icon: QiIcon, label: String, isDestructive: Boolean = false) {
     val color = if (isDestructive) MaterialTheme.colorScheme.error
     else MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 17.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
-            QiIcon(icon, size = 22.dp, color = color, stroke = 1.8.dp)
+        Box(modifier = Modifier.width(26.dp), contentAlignment = Alignment.CenterStart) {
+            QiIcon(icon, size = 19.dp, color = color, stroke = 1.7.dp)
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = label,
-            fontSize = 17.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
             color = color,
         )
@@ -1894,82 +2259,153 @@ private fun MessageList(
     highlightId: String? = null,
     onHighlightShown: () -> Unit = {},
     running: Boolean = false,
+    /** 当前会话 id。换会话时要重建列表状态，否则会停在上一会话的滚动位置。 */
+    sessionId: String? = null,
+    /** 保存的滚动位置：会话 id 一致时才用，否则从头开始。 */
+    initialIndex: Int = 0,
+    initialOffset: Int = 0,
+    initialIndexSessionId: String? = null,
+    /** 滚动停下时回报位置，页面重建后靠它回原处。 */
+    onSaveScroll: (Int, Int) -> Unit = { _, _ -> },
+    /** 各轮过程的折叠状态，键是轮的 turnKey。 */
+    collapsedTurns: Map<String, Boolean> = emptyMap(),
+    onToggleTurn: (String, Boolean) -> Unit = { _, _ -> },
+    /** 顶部浮层（顶栏）占用的高度，列表内容要从它下方开始。 */
+    topInset: androidx.compose.ui.unit.Dp = 0.dp,
+    /** 底部浮层（输入栏等）占用的高度。 */
+    bottomInset: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     // 只渲染「看得见」的行：工具组的中间成员与空回复会整条跳过，
     // 否则它们会占掉一行间距、还各自带一个时间分隔。
     val rows = remember(messages) { buildRows(messages) }
 
-    // 折叠状态按轮记：用户点过就以点击为准，没点过时「跑完就收起过程」
-    val collapsedTurns = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val processTurns = rows.filter { it.isProcess }.map { it.turnKey }.toSet()
+    // 折叠状态按轮记：用户点过就以点击为准，没点过时「跑完就收起过程」。
+    // 存在 ChatUiState 里：聊天页 pop 后这个 Composable 会重建，remember 存不住。
+    val processTurns = remember(rows) { rows.filter { it.isProcess }.map { it.turnKey }.toSet() }
     val lastTurn = rows.lastOrNull()?.turnKey.orEmpty()
     fun folded(key: String): Boolean = collapsedTurns[key] ?: (key != lastTurn || !running)
 
-    val display = buildDisplay(
-        rows = rows,
-        processTurns = processTurns,
-        lastTurn = lastTurn,
-        running = running,
-        folded = ::folded,
-    )
+    val display by remember(rows, running, collapsedTurns) {
+        androidx.compose.runtime.derivedStateOf {
+            buildDisplay(
+                rows = rows,
+                processTurns = processTurns,
+                lastTurn = lastTurn,
+                running = running,
+                folded = { turn -> collapsedTurns[turn] ?: (turn != lastTurn || !running) },
+            ).asReversed()
+        }
+    }
 
-    // 初始就落在底部，进入界面不会先滚一遍历史
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = if (display.isEmpty()) 0 else display.lastIndex,
-    )
+    // 列表是 reverseLayout，index 0 就是底部，保存与还原是同一套值，不用换算。
+    // 只有保存值属于当前会话时才用它，否则从底部开始。参数只在首次组合生效，所以固定成单个调用点。
+    val savedIndex = if (initialIndexSessionId == sessionId) initialIndex else 0
+    val savedOffset = if (initialIndexSessionId == sessionId) initialOffset else 0
+    val listState = key(sessionId) {
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = savedIndex,
+            initialFirstVisibleItemScrollOffset = savedOffset,
+        )
+    }
+    // 从保存位置恢复时先关掉「跟到底」：注册生命周期观察者会立刻补发一次 ON_RESUME，
+    // 那一次要是按 following 回到底部，保存的位置就白存了。
+    val restoredFromSaved = savedIndex > 0 || savedOffset > 0
+    val scrollAnchor = remember(sessionId) {
+        ChatScrollAnchor(messages).also { if (restoredFromSaved) it.pause() }
+    }
+    val scope = rememberCoroutineScope()
+    val latestMessageId = messages.lastOrNull()?.id
+    val latestUserId = messages.lastOrNull { it.role == UiMessage.Role.USER }?.id
 
-    // 新增消息、以及最后一条正在长出来时都要跟着滚。
-    // 只认「消息数」的话，流式回复会一直追加到屏幕外。
-    val tailLength = messages.lastOrNull()?.let { it.text.length + it.reasoning.length } ?: 0
-    // 只在「消息变多」或「最后一条在长」时跟底。
-    // 不能盯 display.size：展开某一轮会让它变大，那样一点展开就会被拽到底部。
-    LaunchedEffect(messages.size, tailLength) {
-        if (display.isEmpty()) return@LaunchedEffect
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-        // 用户翻到上面看历史时不抢滚动
-        if (lastVisible >= display.lastIndex - 2) listState.scrollToItem(display.lastIndex)
+    LaunchedEffect(listState, scrollAnchor) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollBackward }
+            .collect { (scrolling, canScrollBackward) ->
+                scrollAnchor.onScroll(scrolling, canScrollBackward)
+            }
+    }
+
+    // 只在停下时回报，滚动过程中不必每帧写一次 state。
+    // isScrollInProgress 也放进快照：停下时 index/offset 不再变化，只看它两个永远收不到最后那一次。
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect { (index, offset, scrolling) ->
+            if (!scrolling) onSaveScroll(index, offset)
+        }
+    }
+
+    // ID 变化才请求一次锚定；流式增高与键盘缩放由反向列表在测量时保持底边。
+    LaunchedEffect(listState, latestMessageId, latestUserId) {
+        if (scrollAnchor.onMessagesChanged(messages)) listState.requestScrollToItem(0)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, listState, scrollAnchor) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && scrollAnchor.following) {
+                listState.requestScrollToItem(0)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 会话内查找跳转：滚到那一条，亮一下再恢复
-    LaunchedEffect(highlightId) {
+    LaunchedEffect(listState, highlightId) {
         if (highlightId == null) return@LaunchedEffect
         val index = display.indexOfFirst { it is DisplayItem.Message && it.row.message.id == highlightId }
-        if (index >= 0) listState.animateScrollToItem(index)
+        if (index >= 0) {
+            scrollAnchor.pause()
+            listState.animateScrollToItem(index)
+        }
         kotlinx.coroutines.delay(2_000)
         onHighlightShown()
     }
 
     // 翻到上面看历史时，给一个回到底部的悬浮按钮，不用一点点往下拖
-    val awayFromBottom by remember {
-        androidx.compose.runtime.derivedStateOf {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            display.isNotEmpty() && last < display.lastIndex - 2
-        }
+    val awayFromBottom by remember(listState) {
+        androidx.compose.runtime.derivedStateOf { listState.canScrollBackward }
     }
-    val scope = rememberCoroutineScope()
 
     Box(modifier = modifier.fillMaxWidth()) {
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        reverseLayout = true,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = topInset + 8.dp,
+            bottom = bottomInset + 8.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
     ) {
-        itemsIndexed(display, key = { _, item -> item.key }) { index, item ->
+        items(
+            display,
+            key = { it.key },
+            contentType = { item -> when (item) {
+                is DisplayItem.Time -> "time"
+                is DisplayItem.Header -> "header"
+                is DisplayItem.Message -> item.row.message.role
+            } },
+        ) { item ->
             if (item is DisplayItem.Time) {
                 TimeDivider(item.at)
-                return@itemsIndexed
+                return@items
             }
             if (item is DisplayItem.Header) {
                 TurnHeader(
                     finishedAt = item.finishedAt,
                     folded = folded(item.turnKey),
                     running = item.running,
-                    onToggle = { collapsedTurns[item.turnKey] = !folded(item.turnKey) },
+                    onToggle = { onToggleTurn(item.turnKey, !folded(item.turnKey)) },
                 )
-                return@itemsIndexed
+                return@items
             }
             val row = (item as DisplayItem.Message).row
             val message = row.message
@@ -1993,7 +2429,7 @@ private fun MessageList(
                 onUsage = onUsage,
                 onLongPressUser = onLongPressUser,
                 speaking = speakingMessageId == message.id,
-                isLast = index == messages.lastIndex,
+                isLast = message.id == latestMessageId,
                 onSpeak = onSpeak,
                 onCopy = onCopy,
                 onRegenerate = onRegenerate,
@@ -2024,12 +2460,11 @@ private fun MessageList(
                 shadowElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp)
+                    .padding(end = 16.dp, bottom = bottomInset + 12.dp)
                     .size(40.dp)
                     .rowPress {
-                        scope.launch {
-                            listState.animateScrollToItem(display.lastIndex)
-                        }
+                        scrollAnchor.follow()
+                        scope.launch { listState.animateScrollToItem(0) }
                     },
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -2075,6 +2510,7 @@ internal fun buildDisplay(
     running: Boolean,
     folded: (String) -> Boolean,
 ): List<DisplayItem> = buildList {
+    val finishedAtByTurn = rows.associate { it.turnKey to it.message.at }
     var headerShownFor: String? = null
     var lastShownAt: Long? = null
     var lastWasUser = false
@@ -2099,7 +2535,7 @@ internal fun buildDisplay(
             add(
                 DisplayItem.Header(
                     turnKey = row.turnKey,
-                    finishedAt = rows.lastOrNull { it.turnKey == row.turnKey }?.message?.at ?: at,
+                    finishedAt = finishedAtByTurn[row.turnKey] ?: at,
                     running = running && row.turnKey == lastTurn,
                 ),
             )
@@ -2250,12 +2686,8 @@ private fun collectTools(messages: List<UiMessage>, start: Int): List<UiMessage>
     return result
 }
 
-private fun sameMinute(a: Long, b: Long): Boolean {
-    val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmm")
-    val zone = java.time.ZoneId.systemDefault()
-    return fmt.format(java.time.Instant.ofEpochMilli(a).atZone(zone)) ==
-        fmt.format(java.time.Instant.ofEpochMilli(b).atZone(zone))
-}
+private fun sameMinute(a: Long, b: Long): Boolean =
+    Math.floorDiv(a, 60_000L) == Math.floorDiv(b, 60_000L)
 
 /** 时间分隔。BotHub 用「晚上 8:24」这种写法，不显示日期。 */
 @Composable
@@ -2466,7 +2898,7 @@ private fun MessageItem(
                         val body = AudioDetector.stripAudioMarkup(attachments.text).trim()
                         if (body.isNotBlank()) {
                             Text(
-                                text = MarkdownText.render(compactBlankLines(body)),
+                                text = remember(body) { MarkdownText.render(compactBlankLines(body)) },
                                 fontSize = look.sp(16f),
                                 lineHeight = look.sp(26f),
                                 color = if (message.isError) MaterialTheme.colorScheme.error
@@ -2538,6 +2970,7 @@ private fun AssistantText(
     val color = if (isError) MaterialTheme.colorScheme.error
     else MaterialTheme.colorScheme.onBackground
 
+    val rendered = remember(text) { MarkdownText.render(text) }
     if (look.messageStyle == com.qiqi.agent.data.MessageStyle.BUBBLE) {
         // 左上角收窄，与用户气泡方向相反
         val bubble = AssistantBubbleShape
@@ -2547,7 +2980,7 @@ private fun AssistantText(
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
             Text(
-                text = MarkdownText.render(text),
+                text = rendered,
                 fontSize = look.sp(16f),
                 lineHeight = look.sp(26f),
                 color = color,
@@ -2556,7 +2989,7 @@ private fun AssistantText(
         }
     } else {
         Text(
-            text = MarkdownText.render(text),
+            text = rendered,
             fontSize = look.sp(16f),
             lineHeight = look.sp(26f),
             color = color,
@@ -2715,84 +3148,96 @@ private fun MessageActionSheet(
     }
 }
 
-/**
- * 引用对话选择面板：列出除当前会话之外的其它会话，点一条就带回输入栏。
- * 对应 BotHub 的「引用对话」——引用的是另一段对话，而不是当前会话里的某条消息。
- */
 @Composable
-private fun QuotePickerSheet(
-    conversations: List<QuoteConversation>,
+private fun ConversationMentionPicker(
+    state: ChatUiState,
     onPick: (String) -> Unit,
+    onPickMember: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ScrimNone)
-            .clickable(onClick = onDismiss),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(AppRadius.Medium),
+        shadowElevation = 3.dp,
     ) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .shadow(20.dp, RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large), clip = false)
-                .clip(RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large))
-                .background(MaterialTheme.colorScheme.surface)
-                .navigationBarsPadding()
-                .padding(vertical = 10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .background(
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
-                        RoundedCornerShape(50),
-                    ),
-            )
-            Text(
-                text = "引用对话",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp),
-            )
-            if (conversations.isEmpty()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
+            ) {
                 Text(
-                    text = "还没有其它可以引用的对话",
+                    "引用对话",
                     fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                 )
-            } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                    items(conversations, key = { it.sessionId }) { item ->
+                TextButton(onClick = onDismiss) { Text("收起", fontSize = 12.sp) }
+            }
+            val query = ConversationReferences.query(state.input).orEmpty()
+            val conversations = state.quoteConversations.filter { item ->
+                query.isBlank() || item.title.contains(query, ignoreCase = true) ||
+                    item.preview.contains(query, ignoreCase = true)
+            }
+            LazyColumn(modifier = Modifier.heightIn(max = 216.dp)) {
+                if (state.groupMembers.isNotEmpty()) {
+                    item {
+                        Text(
+                            "成员",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        )
+                    }
+                    items(state.groupMembers, key = { "member:${it.id}" }) { bot ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(item.sessionId) }
-                                .padding(horizontal = 20.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onPickMember(bot.name.ifBlank { "未命名" }) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            QiIcon(
-                                QiIcon.Chat,
-                                size = 18.dp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = item.title,
-                                    fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            BotAvatar(bot, 24.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(bot.name.ifBlank { "未命名" }, fontSize = 14.sp)
+                        }
+                    }
+                    item { HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp)) }
+                }
+                if (state.quotePickerBusy) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("正在读取对话…", fontSize = 13.sp)
+                        }
+                    }
+                } else if (conversations.isEmpty()) {
+                    item {
+                        Text(
+                            if (state.quoteConversations.isEmpty()) "还没有其它可以引用的对话" else "没有匹配的对话",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                } else {
+                    items(conversations, key = { "chat:${it.sessionId}" }) { item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onPick(item.sessionId) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            QiIcon(QiIcon.Chat, size = 18.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (item.preview.isNotBlank()) {
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = item.preview,
+                                        item.preview,
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -2804,7 +3249,6 @@ private fun QuotePickerSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -2852,11 +3296,21 @@ private fun UserMessageSheet(
             )
             Spacer(Modifier.height(12.dp))
             if (canResend) UserMenuCard(QiIcon.Refresh, "重发", onResend)
-            UserMenuCard(QiIcon.Pencil, "修改", onEdit)
+            UserMenuCard(
+                QiIcon.Pencil,
+                "编辑为新对话",
+                onEdit,
+                "发送后在新对话里继续，原对话不变",
+            )
             UserMenuCard(QiIcon.Copy, "复制", onCopy)
             UserMenuCard(QiIcon.Share, "分享", onShare)
             UserMenuCard(QiIcon.Heart, "添加收藏", onFavorite)
-            UserMenuCard(QiIcon.Branch, "创建分支", onBranch)
+            UserMenuCard(
+                QiIcon.Branch,
+                "从这里开新对话",
+                onBranch,
+                "在新对话里从这里继续，原对话不变",
+            )
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -2864,7 +3318,12 @@ private fun UserMessageSheet(
 
 /** 菜单里的一张卡：整卡可点，图标与文字同色。 */
 @Composable
-private fun UserMenuCard(icon: QiIcon, label: String, onClick: () -> Unit) {
+private fun UserMenuCard(
+    icon: QiIcon,
+    label: String,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(AppRadius.Medium),
@@ -2880,12 +3339,22 @@ private fun UserMenuCard(icon: QiIcon, label: String, onClick: () -> Unit) {
         ) {
             QiIcon(icon, size = 20.dp, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.width(14.dp))
-            Text(
-                text = label,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Column {
+                Text(
+                    text = label,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (subtitle != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -3067,16 +3536,14 @@ private fun ActionIcon(icon: QiIcon, onClick: () -> Unit) {
  */
 @Composable
 private fun ToolGroup(tools: List<UiMessage>) {
-    var expanded by remember(tools) { mutableStateOf(false) }
+    var expanded by remember(tools.firstOrNull()?.id) { mutableStateOf(false) }
     val merged = remember(tools) { mergeTools(tools) }
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
     // 收起时只看最后一次调用：那是这一组「做了什么」的答案
     val head = merged.lastOrNull()
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -3119,7 +3586,11 @@ private fun ToolGroup(tools: List<UiMessage>) {
             )
         }
 
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
+        ) {
             Column(modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)) {
                 merged.forEachIndexed { index, (tool, count) ->
                     ToolGroupRow(tool = tool, count = count, isLast = index == merged.lastIndex)
@@ -3135,8 +3606,10 @@ private fun ToolGroup(tools: List<UiMessage>) {
  * 模型经常为了排版连打三四个回车，屏幕上就是一大块空白，看起来像内容丢了。
  * 只压 3 个以上换行，正常的段落间距保留。
  */
+private val consecutiveBlankLines = Regex("\n[ \t]*\n([ \t]*\n)+")
+
 internal fun compactBlankLines(text: String): String =
-    text.replace(Regex("\n[ \t]*\n([ \t]*\n)+"), "\n\n")
+    text.replace(consecutiveBlankLines, "\n\n")
 
 /** 至少有一个字母、数字或汉字才算「能读的摘要」，纯标点（比如模型写的「.」「·」）不算。 */
 private fun String.hasReadableChar(): Boolean =
@@ -3342,9 +3815,7 @@ private fun ReasoningBlock(text: String, reasoningMs: Long, streaming: Boolean) 
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -3372,7 +3843,11 @@ private fun ReasoningBlock(text: String, reasoningMs: Long, streaming: Boolean) 
                 color = ink,
             )
         }
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
+        ) {
             Text(
                 text = text,
                 fontSize = 13.sp,
@@ -3545,23 +4020,45 @@ private fun MentionPicker(
 @Composable
 private fun Composer(
     state: ChatUiState,
+    hazeState: dev.chrisbanes.haze.HazeState,
     onMenuOpenChange: (Boolean) -> Unit,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
-    onCancel: () -> Unit,
-    onTogglePause: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onClearQuote: () -> Unit,
-    onClearConversationQuote: () -> Unit,
+    onPickConversation: (String) -> Unit,
+    onDismissConversations: () -> Unit,
+    onRemoveConversation: (String) -> Unit,
     onClearPlan: () -> Unit,
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
+    onContext: () -> Unit,
 ) {
     // 输入框自己持有一份 TextFieldState。旧的两个回调式重载（String / TextFieldValue）
     // 由 IME 拥有 composition，发送后外部清空时，输入法会把未上屏的组词再提交一遍，
     // 表现为「发出去的话又回到输入框」。缓冲区版把文本、选区、组词都放在可写的 state 里，
     // 外部清空能真正生效。
-    val fieldState = remember { TextFieldState(state.input) }
+    val fieldState = remember(state.currentSessionId) { TextFieldState(state.input) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(state.quotePickerOpen) {
+        if (state.quotePickerOpen) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
+    val outputTransformation = remember(state.referencedConversations) {
+        OutputTransformation {
+            val text = toString()
+            val matches = state.referencedConversations.flatMap { ref ->
+                Regex("(?<![\\p{L}\\p{N}_])${Regex.escape(ref.mention)}(?![A-Za-z0-9_-])")
+                    .findAll(text).map { it.range to "@${ref.title}" }.toList()
+            }
+            for ((range, label) in matches.sortedByDescending { it.first.first }) {
+                replace(range.first, range.last + 1, label)
+            }
+        }
+    }
 
     // 刚发出去的文本与时间。输入法（搜狗 / 讯飞这类第三方中文键盘尤其明显）在文本被
     // 程序性清空后，可能把刚上屏的字当成未结束的组词再提交一遍；清空本身是对的，
@@ -3569,12 +4066,14 @@ private fun Composer(
     var sentText by remember { mutableStateOf("") }
     var sentAt by remember { mutableStateOf(0L) }
 
-    // 群聊里敲出「@」就把成员列表摊开，省得用户记名字
     val typedText = fieldState.text.toString()
     val mentionOpen = state.groupMembers.isNotEmpty() && typedText.endsWith("@")
     fun insertMention(name: String) {
-        val next = typedText.dropLast(1) + "@" + name + " "
+        val at = typedText.lastIndexOf('@')
+        val next = typedText.substring(0, at.coerceAtLeast(0)) + "@$name "
         fieldState.setTextAndPlaceCursorAtEnd(next)
+        onChange(next)
+        onDismissConversations()
     }
 
     // 外部改动（发送清空、重试回填、技能插入）同步进输入框
@@ -3600,39 +4099,47 @@ private fun Composer(
         }
     }
 
-    Box {
+    Column(
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        if (state.quotePickerOpen) {
+            ConversationMentionPicker(
+                state = state,
+                onPick = onPickConversation,
+                onPickMember = { insertMention(it) },
+                onDismiss = onDismissConversations,
+            )
+            Spacer(Modifier.height(8.dp))
+        } else if (mentionOpen) {
+            MentionPicker(members = state.groupMembers, onPick = { insertMention(it) })
+            Spacer(Modifier.height(8.dp))
+        }
+        // 输入栏固定实心：键盘弹出时背景区域被压缩，玻璃会退化成全透明，
+        // 正文直接透上来就看不清字了。BotHub 的输入栏也是实心。
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                // 输入栏是常驻元素，用实心面板而不是玻璃
                 .solidPanel(corner = AppRadius.XLarge, elevation = 6.dp)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
-                if (mentionOpen) {
-                    MentionPicker(
-                        members = state.groupMembers,
-                        onPick = { insertMention(it) },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-
                 ComposerChips(
                     state = state,
                     onRemoveAttachment = onRemoveAttachment,
                     onClearQuote = onClearQuote,
-                    onClearConversationQuote = onClearConversationQuote,
-                    onClearPlan = onClearPlan,
+                    onRemoveConversation = onRemoveConversation,
                     onEditGoal = onEditGoal,
                     onClearGoal = onClearGoal,
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircleButton(onClick = { onMenuOpenChange(true) }, size = 36.dp) {
-                        QiIcon(QiIcon.Plus, size = 18.dp, color = MaterialTheme.colorScheme.onSurface)
+                    // 「+」与「计划」放在面板内部左侧，与输入框同一行，
+                    // 不再竖排在面板外面（竖排会把面板挤窄、底部也对不齐）
+                    CircleButton(onClick = { onMenuOpenChange(true) }, size = 32.dp) {
+                        QiIcon(QiIcon.Plus, size = 17.dp, color = MaterialTheme.colorScheme.onSurface)
                     }
-
+                    Spacer(Modifier.width(4.dp))
+                    PlanModeButton(active = state.planMode, onClick = onClearPlan, insidePanel = true)
                     Spacer(Modifier.width(8.dp))
 
                     Box(modifier = Modifier.weight(1f)) {
@@ -3645,13 +4152,15 @@ private fun Composer(
                         }
                         BasicTextField(
                             state = fieldState,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 120.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 120.dp)
+                                .focusRequester(focusRequester),
                             textStyle = LocalTextStyle.current.copy(
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                            outputTransformation = outputTransformation,
                             lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(
                                 minHeightInLines = 1,
                                 maxHeightInLines = 6,
@@ -3661,65 +4170,64 @@ private fun Composer(
 
                     Spacer(Modifier.width(6.dp))
 
-                    if (state.isRunning) {
-                        // 暂停：保留已生成内容，在轮次边界停住
-                        CircleButton(onClick = onTogglePause, size = 36.dp) {
-                            QiIcon(
-                                if (state.paused) QiIcon.Play else QiIcon.Pause,
-                                size = 15.dp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                    }
-
-                    // 运行中也能发：新消息会中止本轮并立即开新轮。
+                    // 输入栏最右端默认不占位：有内容才出现发送键，空着又在跑才换成停止。
                     // 发送时先把输入框当前文本推回 ViewModel：snapshotFlow 是异步收集的，
                     // 刚打完字立刻点发送时 state.input 可能还差一帧。
                     val typed = fieldState.text.toString()
-                    val canSend = typed.isNotBlank() || state.attachments.isNotEmpty()
-                    // 跑着且没输入时，这里就是「停止」——不让人对着转圈猜怎么打断
-                    val canStop = state.isRunning && !canSend
-                    Surface(
-                        color = if (canSend) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = CircleShape,
+                    val hasContent = typed.isNotBlank() || state.attachments.isNotEmpty() ||
+                        ConversationReferences.active(typed, state.referencedConversations).isNotEmpty()
+                    val canSend = hasContent && !state.preparingSend
+
+                    // 输入栏右侧常驻上下文圆环：空输入时只有它，有内容时和发送键并排。
+                    Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clickable(enabled = canSend || canStop) {
-                                if (canStop) {
-                                    onCancel()
-                                    return@clickable
-                                }
-                                onChange(typed)
-                                sentText = typed
-                                sentAt = SystemClock.uptimeMillis()
-                                onSend()
-                                // 不等 LaunchedEffect 下一帧，直接在点击里清空缓冲区，
-                                // 让输入法立即收到「文本已空」，不再把未上屏的组词提交回来
-                                fieldState.clearText()
-                            },
+                            .clip(CircleShape)
+                            .clickable(onClick = onContext),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            when {
-                                canStop -> QiIcon(
-                                    QiIcon.Stop,
-                                    size = 16.dp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
+                        if (state.currentSessionId == null) TempChatRing(state.tempChat)
+                        else ContextRing(state.contextUsage?.ratio ?: 0f)
+                    }
 
-                                else -> QiIcon(
-                                    QiIcon.ArrowUp,
-                                    size = 19.dp,
-                                    color = if (canSend) MaterialTheme.colorScheme.surface
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    stroke = 2.dp,
-                                )
+                    // 有内容才出现发送键（准备发送时同一位置显示进度）
+                    if (canSend || state.preparingSend) {
+                        Spacer(Modifier.width(4.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable(enabled = canSend) {
+                                    onChange(typed)
+                                    sentText = typed
+                                    sentAt = SystemClock.uptimeMillis()
+                                    onSend()
+                                    // 不等 LaunchedEffect 下一帧，直接在点击里清空缓冲区，
+                                    // 让输入法立即收到「文本已空」，不再把未上屏的组词提交回来
+                                    fieldState.clearText()
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (state.preparingSend) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        strokeWidth = 1.5.dp,
+                                    )
+                                } else {
+                                    QiIcon(
+                                        QiIcon.ArrowUp,
+                                        size = 19.dp,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        stroke = 2.dp,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
+        }
     }
 }
 
@@ -3729,17 +4237,14 @@ private fun ComposerChips(
     state: ChatUiState,
     onRemoveAttachment: (String) -> Unit,
     onClearQuote: () -> Unit,
-    onClearConversationQuote: () -> Unit,
-    onClearPlan: () -> Unit,
+    onRemoveConversation: (String) -> Unit,
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
 ) {
     val goal = state.goal
     val quote = state.quote
-    val conversationQuote = state.conversationQuote
-    if (state.attachments.isEmpty() && quote == null && conversationQuote == null &&
-        !state.planMode && goal == null
-    ) return
+    val conversationRefs = ConversationReferences.active(state.input, state.referencedConversations)
+    if (state.attachments.isEmpty() && quote == null && conversationRefs.isEmpty() && goal == null) return
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3755,14 +4260,8 @@ private fun ComposerChips(
         if (quote != null) {
             ComposerChip(label = "引用：${quote.text}", onRemove = onClearQuote)
         }
-        if (conversationQuote != null) {
-            ComposerChip(
-                label = "引用对话：${conversationQuote.title}",
-                onRemove = onClearConversationQuote,
-            )
-        }
-        if (state.planMode) {
-            ComposerChip(label = "计划模式", onRemove = onClearPlan)
+        conversationRefs.forEach { ref ->
+            ComposerChip(label = "@${ref.title}", onRemove = { onRemoveConversation(ref.sessionId) })
         }
         if (goal != null) {
             ComposerChip(label = "目标：$goal", onClick = onEditGoal, onRemove = onClearGoal)
@@ -4037,51 +4536,10 @@ private fun PendingHandOver.toolLabel(): String = when (toolName) {
 private fun ApprovalDialog(approval: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
     AlertDialog(
         onDismissRequest = { onDecision(ApprovalDecision.DENY) },
+        shape = RoundedCornerShape(AppRadius.Large),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("需要确认", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                Text("七七想执行一个操作：", fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(approval.toolName, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = approval.arguments.take(500),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = when (approval.risk) {
-                        ToolRisk.IRREVERSIBLE -> "此操作不可撤销"
-                        ToolRisk.SENSITIVE_WRITE -> "此操作会修改文件或执行命令"
-                        ToolRisk.SENSITIVE_READ -> "此操作会读取敏感信息"
-                        ToolRisk.READ_ONLY -> "只读操作"
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                approval.reason?.let { reason ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = reason,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Row {
-                TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) { Text("拒绝") }
-                if (approval.memorizable) {
-                    TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_SESSION) }) {
-                        Text("本会话都允许")
-                    }
-                }
-                TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_ONCE) }) { Text("允许") }
-            }
-        },
+        text = { ApprovalBody(approval) },
+        confirmButton = { ApprovalActions(approval, onDecision) },
     )
 }
 
@@ -4114,6 +4572,14 @@ private fun ToastBar(text: String, onDismiss: () -> Unit) {
             )
         }
     }
+}
+
+/** Bot 的 SOUL.md / MEMORY.md 修改时间；文件不存在时给 0，卡片上就不显示日期。 */
+private fun botFileStamp(viewModel: ChatViewModel, botId: String, soul: Boolean): Long {
+    val context = viewModel.getApplication<android.app.Application>()
+    val file = if (soul) com.qiqi.agent.data.BotFiles.soul(context, botId)
+    else com.qiqi.agent.data.BotFiles.memory(context, botId)
+    return if (file.exists()) file.lastModified() else 0L
 }
 
 /** 发送后多久内把原样回来的文本当成输入法回声。 */

@@ -18,12 +18,32 @@ object QizhanProvider {
     const val ID = "qizhan_builtin"
     const val NAME = "七站"
 
-    /** 服务端没给模型列表时的兜底，七站上常见的几个。 */
+    /** 服务端没给模型列表时的兜底，取自「七大编」分组里实际存在的模型。 */
     private val FALLBACK_MODELS = listOf(
-        "gpt-4o-mini",
-        "gpt-4o",
-        "claude-sonnet-4-20250514",
-        "deepseek-chat",
+        "Tokenrouter/DeepSeek-v4.1-flash-1214-free",
+        "codebuddy-cn/deepseek-v4-pro",
+        "codebuddy-cn/deepseek-v4.1-flash",
+        "codebuddy-cn/glm-5.4",
+        "codebuddy-cn/hy4flash-free",
+        "codebuddy-cn/kimi-k3.1-pro",
+        "codebuddy-cn/mimo-v2.6-pro",
+        "codebuddy-cn/minimax-m4",
+        "codebuddy-cn/step-5",
+        "codebuddy-global/deepseek-v4.1-flash",
+        "loomy/deepseek-v4.1-flash-1214",
+        "onesearch/gemini-2.5-pro",
+        "onesearch/gpt-5-mini",
+        "raccoon/sn-deepseek-v4-1-flash-1017",
+        "raccoon/sn-kimi-k3-1-pro",
+        "raccoon/sn-minimax-m4",
+        "raccoon/sn-qwen4-max",
+        "trae-cn/Doubao-Seed-2.1-Pro",
+        "trae-cn/deepseek-v4.1-flash",
+        "trae-cn/glm-5.4",
+        "trae-cn/kimi-k3",
+        "trae-cn/kimi-k3.1-pro",
+        "trae-cn/minimax-m4",
+        "trae-cn/qwen3.8-max",
     )
 
     fun build(baseUrl: String, apiKey: String, model: String?): ProviderProfile {

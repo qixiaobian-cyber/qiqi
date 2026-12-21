@@ -1,6 +1,9 @@
 package com.qiqi.agent.data
 
 import android.content.Context
+import com.qiqi.agent.provider.ModelKind
+import com.qiqi.agent.provider.ModelModality
+import com.qiqi.agent.provider.ModelProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -69,11 +72,19 @@ enum class ModelRole(
     VISION("视觉模型", "👁", "未选择", "理解图片内容"),
     EMBEDDING("向量化模型", "🛢", "未选择", "把文字转成向量，用于检索"),
     IMAGE("生图模型", "🖼", "未选择", "根据描述生成图片"),
-    VIDEO("视频模型", "🎬", "未选择", "根据描述生成视频"),
+    VIDEO("视频模型", "🎬", "未选择", "把 Bot 形象图片转成动作视频"),
     ;
 
     /** 没有指定时是否退回主对话。 */
     val fallsBackToChat: Boolean get() = this == FAST
+
+    fun accepts(model: ModelProfile): Boolean = when (this) {
+        FAST -> model.kind == ModelKind.CHAT && ModelModality.TEXT in model.outputModalities
+        VISION -> model.kind == ModelKind.CHAT && model.acceptsImage
+        EMBEDDING -> model.kind == ModelKind.EMBEDDING
+        IMAGE -> model.supportsImageGeneration
+        VIDEO -> model.supportsImageToVideo
+    }
 }
 
 class ModelRolesStore(context: Context) {

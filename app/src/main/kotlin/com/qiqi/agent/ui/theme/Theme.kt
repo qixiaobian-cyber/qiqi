@@ -43,7 +43,8 @@ data class Appearance(
         (base * fontScale).sp
 
     /** 控件是否用磨砂样式。 */
-    val glass: Boolean get() = widgetStyle == WidgetStyle.GLASS
+    val glass: Boolean get() =
+        widgetStyle == WidgetStyle.GLASS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 }
 
 val LocalAppearance = staticCompositionLocalOf { Appearance() }

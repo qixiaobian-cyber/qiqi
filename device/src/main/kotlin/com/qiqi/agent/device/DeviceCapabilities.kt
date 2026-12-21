@@ -28,6 +28,8 @@ data class DeviceCapabilities(
     val screenHeight: Int = 0,
     /** 日历读写权限是否都拿到了；没有就不给日历工具。 */
     val calendarReady: Boolean = false,
+    /** 使用情况访问权限是否已授予。 */
+    val usageAccessReady: Boolean = false,
 ) {
     val tier: ControlTier
         get() = when {

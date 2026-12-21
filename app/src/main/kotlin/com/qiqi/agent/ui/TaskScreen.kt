@@ -28,10 +28,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -58,7 +60,25 @@ fun TaskScreen(
     onSave: (ScheduledTask) -> Unit,
     onDelete: (String) -> Unit,
     onRunNow: (String) -> Unit,
+    currentSessionId: String? = null,
+    onOpenBackground: () -> Unit = {},
+    onRestoreSchedule: () -> Unit = {},
+    draft: TaskEditorDraft? = null,
+    onDraft: (TaskEditorDraft?) -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var backgroundStatus by remember { mutableStateOf(com.qiqi.agent.data.BackgroundProbe.detect(context)) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context, onRestoreSchedule) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                backgroundStatus = com.qiqi.agent.data.BackgroundProbe.detect(context)
+                onRestoreSchedule()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var editingId by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var activityId by remember { mutableStateOf<String?>(null) }
@@ -70,14 +90,28 @@ fun TaskScreen(
     when {
         creating -> TaskEditor(
             initial = null,
+            currentSessionId = currentSessionId,
+            backgroundStatus = backgroundStatus,
+            onOpenBackground = onOpenBackground,
             onCancel = { creating = false },
             onSave = { onSave(it); creating = false },
             onDelete = null,
             onRunNow = null,
+            draft = draft,
+            onDraft = onDraft,
+        )
+
+        // 活动页要排在编辑页前面：进活动时 editingId 不清，编辑分支会一直把它挡住
+        activityTask != null -> TaskActivity(
+            task = activityTask,
+            onBack = { activityId = null },
         )
 
         editingTask != null -> TaskEditor(
             initial = editingTask,
+            currentSessionId = currentSessionId,
+            backgroundStatus = backgroundStatus,
+            onOpenBackground = onOpenBackground,
             onCancel = { editingId = null },
             onSave = { onSave(it); editingId = null },
             onDelete = {
@@ -86,15 +120,14 @@ fun TaskScreen(
             },
             onRunNow = { onRunNow(editingTask.id) },
             onActivity = { activityId = editingTask.id },
-        )
-
-        activityTask != null -> TaskActivity(
-            task = activityTask,
-            onBack = { activityId = null },
+            draft = draft,
+            onDraft = onDraft,
         )
 
         else -> TaskList(
             tasks = tasks,
+            backgroundStatus = backgroundStatus,
+            onOpenBackground = onOpenBackground,
             onBack = onBack,
             onCreate = { creating = true },
             onOpen = { editingId = it.id },
@@ -104,8 +137,46 @@ fun TaskScreen(
 }
 
 @Composable
+private fun ReminderStatusCard(
+    status: com.qiqi.agent.data.BackgroundStatus,
+    onOpenBackground: () -> Unit,
+) {
+    if (status.allReady) return
+    val notes = buildList {
+        if (!status.notifications) add("通知未开启，到点后不会弹出提醒")
+        if (!status.exactAlarms) add("精确闹钟未开启，提醒可能延后")
+        if (!status.batteryUnrestricted) add("电池优化仍开启，部分设备可能延迟后台任务")
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(AppRadius.Large),
+        border = cardBorderStroke(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("提醒权限待检查", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    notes.joinToString("；"),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onOpenBackground) { Text("去设置") }
+        }
+    }
+}
+
+@Composable
 private fun TaskList(
     tasks: List<ScheduledTask>,
+    backgroundStatus: com.qiqi.agent.data.BackgroundStatus,
+    onOpenBackground: () -> Unit,
     onBack: () -> Unit,
     onCreate: () -> Unit,
     onOpen: (ScheduledTask) -> Unit,
@@ -119,16 +190,18 @@ private fun TaskList(
     ) {
         PageBar(title = "定时任务", onBack = onBack, action = "＋" to onCreate)
 
+        ReminderStatusCard(backgroundStatus, onOpenBackground)
+
         if (tasks.isEmpty()) {
             EmptyState(
                 icon = QiIcon.Clock,
                 title = "还没有定时任务",
                 hint = "直接跟七七说「三分钟后提醒我喝水」也能建，不用来这里手动加。",
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f),
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -194,6 +267,12 @@ private fun TaskRow(task: ScheduledTask, onClick: () -> Unit, onToggle: (Boolean
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            Text(
+                task.describeDelivery(),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             task.lastRun?.let { run ->
                 Spacer(Modifier.height(3.dp))
                 Text(
@@ -214,23 +293,50 @@ private fun TaskRow(task: ScheduledTask, onClick: () -> Unit, onToggle: (Boolean
 @Composable
 private fun TaskEditor(
     initial: ScheduledTask?,
+    currentSessionId: String?,
+    backgroundStatus: com.qiqi.agent.data.BackgroundStatus,
+    onOpenBackground: () -> Unit,
     onCancel: () -> Unit,
     onSave: (ScheduledTask) -> Unit,
     onDelete: (() -> Unit)?,
     onRunNow: (() -> Unit)?,
     onActivity: (() -> Unit)? = null,
+    draft: TaskEditorDraft? = null,
+    onDraft: (TaskEditorDraft?) -> Unit = {},
 ) {
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var prompt by remember { mutableStateOf(initial?.prompt ?: "") }
-    var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
-    var trigger by remember { mutableStateOf(initial?.trigger ?: TaskTrigger.DAILY) }
-    var event by remember { mutableStateOf(initial?.event ?: TaskEvent.BOOT) }
-    var zone by remember { mutableStateOf(initial?.timeZone?.ifBlank { null } ?: ZoneId.systemDefault().id) }
-    var hour by remember { mutableStateOf((initial?.hour ?: 8).toString()) }
-    var minute by remember { mutableStateOf((initial?.minute ?: 0).toString().padStart(2, '0')) }
-    var interval by remember { mutableStateOf((initial?.intervalMinutes ?: 60).toString()) }
-    var delay by remember { mutableStateOf("3") }
-    var newSession by remember { mutableStateOf(initial?.sessionId == null) }
+    // 草稿按任务 id 归属，id 对不上就当成没有草稿，避免新建/换任务时串内容
+    val draftId = initial?.id
+    val restored = draft?.takeIf { it.id == draftId }
+    var name by remember(draftId) { mutableStateOf(restored?.name ?: initial?.name ?: "") }
+    var prompt by remember(draftId) { mutableStateOf(restored?.prompt ?: initial?.prompt ?: "") }
+    var enabled by remember(draftId) { mutableStateOf(restored?.enabled ?: initial?.enabled ?: true) }
+    var trigger by remember(draftId) { mutableStateOf(restored?.trigger ?: initial?.trigger ?: TaskTrigger.DAILY) }
+    var event by remember(draftId) { mutableStateOf(restored?.event ?: initial?.event ?: TaskEvent.BOOT) }
+    var zone by remember(draftId) {
+        mutableStateOf(restored?.timeZone?.ifBlank { null } ?: initial?.timeZone?.ifBlank { null } ?: ZoneId.systemDefault().id)
+    }
+    var hour by remember(draftId) { mutableStateOf(restored?.hour ?: (initial?.hour ?: 8).toString()) }
+    var minute by remember(draftId) { mutableStateOf(restored?.minute ?: (initial?.minute ?: 0).toString().padStart(2, '0')) }
+    var interval by remember(draftId) { mutableStateOf(restored?.interval ?: (initial?.intervalMinutes ?: 60).toString()) }
+    var delay by remember(draftId) { mutableStateOf(restored?.delay ?: "3") }
+    var newSession by remember(draftId) { mutableStateOf(restored?.newSession ?: initial?.createSession ?: false) }
+    var notice by remember(draftId) { mutableStateOf(restored?.notice ?: initial?.notice ?: "") }
+    var noticeTitle by remember(draftId) { mutableStateOf(restored?.noticeTitle ?: initial?.noticeTitle ?: "") }
+    var cloudRelay by remember(draftId) { mutableStateOf(restored?.cloudRelay ?: initial?.cloudRelay ?: true) }
+    var targetSessionId by remember(draftId) {
+        mutableStateOf(if (restored != null) restored.sessionId else initial?.sessionId)
+    }
+    val scrollState = rememberScrollState(restored?.scroll ?: 0)
+    fun syncDraft() = onDraft(
+        TaskEditorDraft(
+            draftId, name, prompt, enabled, trigger, event, zone, hour, minute,
+            interval, delay, newSession, targetSessionId, notice, noticeTitle, cloudRelay,
+            scrollState.value,
+        ),
+    )
+    LaunchedEffect(scrollState, draftId) {
+        snapshotFlow { scrollState.value }.collect { syncDraft() }
+    }
 
     val hourValue = hour.toIntOrNull() ?: -1
     val minuteValue = minute.toIntOrNull() ?: -1
@@ -244,7 +350,7 @@ private fun TaskEditor(
     }
 
     // 用当前编辑中的值算未来执行预览，改一次就能立刻看到结果
-    val draft = (initial ?: ScheduledTask(
+    val previewTask = (initial ?: ScheduledTask(
         id = UUID.randomUUID().toString(),
         name = name,
         prompt = prompt,
@@ -259,7 +365,7 @@ private fun TaskEditor(
         timeZone = zone,
         runAt = System.currentTimeMillis() + delayValue.coerceAtLeast(0) * 60_000L,
     )
-    val preview = draft.nextRuns(count = 5)
+    val preview = previewTask.nextRuns(count = 5)
 
     Column(
         modifier = Modifier
@@ -267,24 +373,39 @@ private fun TaskEditor(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        PageBar(title = initial?.name ?: "新建定时任务", onBack = onCancel)
+        PageBar(
+            title = initial?.name ?: "新建定时任务",
+            onBack = {
+                syncDraft()
+                onCancel()
+            },
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            ReminderStatusCard(backgroundStatus, onOpenBackground)
+
             Card {
                 FieldLabel("任务名称")
-                BasicField(name, { name = it }, placeholder = "例如 早安与今日天气")
+                BasicField(
+                    name,
+                    {
+                        name = it
+                        syncDraft()
+                    },
+                    placeholder = "例如 早安与今日天气",
+                )
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用", fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Switch(
                         checked = enabled,
-                        onCheckedChange = { enabled = it },
+                        onCheckedChange = { enabled = it; syncDraft() },
                         colors = SwitchDefaults.colors(
                             checkedTrackColor = MaterialTheme.colorScheme.primary,
                         ),
@@ -295,16 +416,16 @@ private fun TaskEditor(
             Card {
                 FieldLabel("调度类型")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("一次性", trigger == TaskTrigger.ONCE) { trigger = TaskTrigger.ONCE }
-                    Chip("每天", trigger == TaskTrigger.DAILY) { trigger = TaskTrigger.DAILY }
-                    Chip("按间隔", trigger == TaskTrigger.INTERVAL) { trigger = TaskTrigger.INTERVAL }
-                    Chip("事件", trigger == TaskTrigger.EVENT) { trigger = TaskTrigger.EVENT }
+                    Chip("一次性", trigger == TaskTrigger.ONCE) { trigger = TaskTrigger.ONCE; syncDraft() }
+                    Chip("每天", trigger == TaskTrigger.DAILY) { trigger = TaskTrigger.DAILY; syncDraft() }
+                    Chip("按间隔", trigger == TaskTrigger.INTERVAL) { trigger = TaskTrigger.INTERVAL; syncDraft() }
+                    Chip("事件", trigger == TaskTrigger.EVENT) { trigger = TaskTrigger.EVENT; syncDraft() }
                 }
 
                 Spacer(Modifier.height(14.dp))
                 if (trigger != TaskTrigger.EVENT) {
                     FieldLabel("时区")
-                    BasicField(zone, { zone = it }, placeholder = "Asia/Shanghai")
+                    BasicField(zone, { zone = it; syncDraft() }, placeholder = "Asia/Shanghai")
                     Spacer(Modifier.height(14.dp))
                 }
                 when (trigger) {
@@ -313,13 +434,13 @@ private fun TaskEditor(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BasicField(
                                 hour,
-                                { hour = it.filter(Char::isDigit).take(2) },
+                                { hour = it.filter(Char::isDigit).take(2); syncDraft() },
                                 placeholder = "08",
                                 modifier = Modifier.weight(1f),
                             )
                             BasicField(
                                 minute,
-                                { minute = it.filter(Char::isDigit).take(2) },
+                                { minute = it.filter(Char::isDigit).take(2); syncDraft() },
                                 placeholder = "00",
                                 modifier = Modifier.weight(1f),
                             )
@@ -330,7 +451,7 @@ private fun TaskEditor(
                         FieldLabel("间隔（分钟，至少 15）")
                         BasicField(
                             interval,
-                            { interval = it.filter(Char::isDigit).take(4) },
+                            { interval = it.filter(Char::isDigit).take(4); syncDraft() },
                             placeholder = "60",
                         )
                     }
@@ -339,7 +460,7 @@ private fun TaskEditor(
                         FieldLabel("多少分钟后")
                         BasicField(
                             delay,
-                            { delay = it.filter(Char::isDigit).take(5) },
+                            { delay = it.filter(Char::isDigit).take(5); syncDraft() },
                             placeholder = "3",
                         )
                     }
@@ -348,7 +469,7 @@ private fun TaskEditor(
                         FieldLabel("触发事件")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TaskEvent.entries.forEach { candidate ->
-                                Chip(candidate.label, event == candidate) { event = candidate }
+                                Chip(candidate.label, event == candidate) { event = candidate; syncDraft() }
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -377,7 +498,7 @@ private fun TaskEditor(
                 } else {
                     preview.forEach { ms ->
                         Text(
-                            draft.formatFull(ms),
+                            previewTask.formatFull(ms),
                             fontSize = 12.sp,
                             lineHeight = 20.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -389,23 +510,83 @@ private fun TaskEditor(
             Card {
                 FieldLabel("投递目标")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("每次新建对话", newSession) { newSession = true }
-                    Chip("当前对话", !newSession) { newSession = false }
+                    Chip("仅通知", !newSession && targetSessionId == null) {
+                        newSession = false
+                        targetSessionId = null
+                        syncDraft()
+                    }
+                    if (currentSessionId != null || initial?.sessionId != null) {
+                        Chip("当前对话", !newSession && targetSessionId != null) {
+                            newSession = false
+                            targetSessionId = currentSessionId ?: initial?.sessionId
+                            syncDraft()
+                        }
+                    }
+                    Chip("每次新建", newSession) {
+                        newSession = true
+                        targetSessionId = null
+                        syncDraft()
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (newSession) "每次执行都会新建一个对话，标题用任务名"
-                    else "结果追加到发起任务的对话里",
+                    when {
+                        newSession -> "每次执行都会新建一个对话，标题用任务名"
+                        targetSessionId != null -> "结果追加到当前对话"
+                        else -> "到点先推送提醒，不创建对话；运行结果保存在任务活动里"
+                    },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
             Card {
+                FieldLabel("通知文案")
+                BasicField(
+                    notice,
+                    {
+                        notice = it
+                        syncDraft()
+                    },
+                    placeholder = "到点直接弹出的那句话，例如「今天多云转晴，记得带伞」",
+                    minLines = 3,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "到点就把这句话弹成系统通知，不会再叫一次模型。留空则用下面的提示词。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("交给服务器代发", fontSize = 14.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "手机关机、重装或系统清掉闹钟时，开机后补发漏掉的提醒",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = cloudRelay,
+                        onCheckedChange = { cloudRelay = it; syncDraft() },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                }
+            }
+
+            Card {
                 FieldLabel("提示词")
                 BasicField(
                     prompt,
-                    { prompt = it },
+                    {
+                        prompt = it
+                        syncDraft()
+                    },
                     placeholder = "到点后发给七七的完整指令",
                     minLines = 5,
                 )
@@ -421,7 +602,10 @@ private fun TaskEditor(
                 Card {
                     ActionRow("◷", "立即运行", "立刻执行一次并刷新状态") { onRunNow?.invoke() }
                     Divider()
-                    ActionRow("▤", "活动", "查看每次运行的状态与输出") { onActivity?.invoke() }
+                    ActionRow("▤", "活动", "查看每次运行的状态与输出") {
+                        syncDraft()
+                        onActivity?.invoke()
+                    }
                 }
             }
 
@@ -446,15 +630,23 @@ private fun TaskEditor(
                             minute = minuteValue.coerceIn(0, 59),
                             intervalMinutes = intervalValue.coerceAtLeast(15),
                             runAt = System.currentTimeMillis() + delayValue.coerceAtLeast(1) * 60_000L,
-                            sessionId = if (newSession) null else base.sessionId,
+                            sessionId = if (newSession) null else targetSessionId,
+                            createSession = newSession,
+                            notice = notice.trim(),
+                            noticeTitle = noticeTitle.trim(),
+                            cloudRelay = cloudRelay,
                         ),
                     )
+                    onDraft(null)
                 },
             )
 
             if (onDelete != null) {
                 TextButton(
-                    onClick = onDelete,
+                    onClick = {
+                        onDraft(null)
+                        onDelete()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("删除任务", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)

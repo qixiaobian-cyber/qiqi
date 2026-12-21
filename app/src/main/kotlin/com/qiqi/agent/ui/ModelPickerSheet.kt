@@ -60,15 +60,14 @@ fun ModelPickerSheet(
     selectedModel: String?,
     onSelect: (String, String) -> Unit,
     onDismiss: () -> Unit,
+    accepts: (com.qiqi.agent.provider.ModelProfile) -> Boolean = { true },
 ) {
     var query by remember { mutableStateOf("") }
     val keyword = query.trim()
     val groups = remember(profiles, keyword) {
         profiles.mapNotNull { profile ->
-            val models = if (keyword.isEmpty()) {
-                profile.modelProfiles
-            } else {
-                profile.modelProfiles.filter { it.name.contains(keyword, ignoreCase = true) }
+            val models = profile.modelProfiles.filter(accepts).let { accepted ->
+                if (keyword.isEmpty()) accepted else accepted.filter { it.name.contains(keyword, ignoreCase = true) }
             }
             if (models.isEmpty()) null else profile to models
         }

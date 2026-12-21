@@ -62,6 +62,7 @@ fun BotSettingsScreen(
     skillCount: Int,
     onBack: () -> Unit,
     onBasics: () -> Unit,
+    onLook: () -> Unit,
     onEvolve: () -> Unit,
     onEvolveToggle: (Boolean) -> Unit,
     onMemory: () -> Unit,
@@ -80,10 +81,18 @@ fun BotSettingsScreen(
 ) {
     BotPage(title = "Bot 设置", onBack = onBack) {
         BotCard {
-            HubRow(icon = "ℹ", title = "基础设置", onClick = onBasics)
+            HubRow(icon = QiIcon.Info, title = "基础设置", onClick = onBasics)
             RowDivider()
             HubRow(
-                icon = "●",
+                icon = QiIcon.Image,
+                title = "形象",
+                hint = "更换头像、形象与视频",
+                arrow = true,
+                onClick = onLook,
+            )
+            RowDivider()
+            HubRow(
+                icon = QiIcon.Chat,
                 title = "主对话",
                 hint = "置顶且固定叫主对话，可在这里换",
                 arrow = true,
@@ -93,7 +102,7 @@ fun BotSettingsScreen(
 
         BotCard {
             HubRow(
-                icon = "✧",
+                icon = QiIcon.Sparkle,
                 title = "进化",
                 switch = bot.evolveEnabled,
                 onSwitch = onEvolveToggle,
@@ -101,7 +110,7 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "▧",
+                icon = QiIcon.Document,
                 title = "记忆",
                 switch = bot.memoryEnabled,
                 onSwitch = onMemoryToggle,
@@ -109,14 +118,14 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "🤖",
+                icon = QiIcon.Robot,
                 title = "Bot Soul",
                 hint = "点击查看完整 Soul",
                 onClick = onSoul,
             )
             RowDivider()
             HubRow(
-                icon = "🔊",
+                icon = QiIcon.Speaker,
                 title = "语音",
                 hint = "允许发语音条",
                 arrow = true,
@@ -126,7 +135,7 @@ fun BotSettingsScreen(
 
         BotCard {
             HubRow(
-                icon = "🔔",
+                icon = QiIcon.Bell,
                 title = "生命",
                 hint = if (bot.lifeEnabled) "Ta 会在合适的时候主动找你" else "已关闭",
                 switch = bot.lifeEnabled,
@@ -134,7 +143,7 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "⏳",
+                icon = QiIcon.Clock,
                 title = "主动消息",
                 hint = "间隔 ${bot.proactiveMinutes} 分钟 · 每天最多 ${bot.proactivePerDay} 次",
                 arrow = true,
@@ -142,7 +151,7 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "🖤",
+                icon = QiIcon.Heart,
                 title = "病娇模式",
                 hint = "允许 Ta 读使用时长、强制锁屏",
                 switch = bot.yandereEnabled,
@@ -150,7 +159,7 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "🫧",
+                icon = QiIcon.Circle,
                 title = "桌宠模式",
                 hint = "聊天页出现悬浮球，主动消息走气泡",
                 switch = bot.petEnabled,
@@ -158,21 +167,21 @@ fun BotSettingsScreen(
             )
             RowDivider()
             HubRow(
-                icon = "🔧",
+                icon = QiIcon.Gear,
                 title = "工具",
                 hint = "已启用 ${bot.enabledToolCount} 个",
                 onClick = onTools,
             )
             RowDivider()
             HubRow(
-                icon = "⌨",
+                icon = QiIcon.Keyboard,
                 title = "MCP 服务器",
                 hint = if (bot.useGlobalMcp) "跟随全局 · 已启用 $mcpCount 个" else "已停用",
                 onClick = onMcp,
             )
             RowDivider()
             HubRow(
-                icon = "📄",
+                icon = QiIcon.Document,
                 title = "技能",
                 hint = if (bot.useGlobalSkills) "已选择 $skillCount 个" else "已停用",
                 onClick = onSkills,
@@ -180,7 +189,7 @@ fun BotSettingsScreen(
         }
 
         BotCard {
-            HubRow(icon = "📤", title = "分享 Bot", arrow = true, onClick = onShare)
+            HubRow(icon = QiIcon.Upload, title = "分享 Bot", arrow = true, onClick = onShare)
         }
     }
 }
@@ -207,14 +216,14 @@ fun BotLifeScreen(
         Section("主动消息")
         BotCard {
             HubRow(
-                icon = "●",
+                icon = QiIcon.Chat,
                 title = "允许 Ta 主动发送消息",
                 switch = bot.proactiveEnabled,
                 onSwitch = onSendToggle,
             )
             RowDivider()
             HubRow(
-                icon = "🌙",
+                icon = QiIcon.CircleHalf,
                 title = "允许在后台时主动发",
                 hint = "关掉后只有打开七七时才会开口",
                 switch = bot.proactiveBackground,
@@ -254,7 +263,7 @@ fun BotLifeScreen(
         Section("额外的主动")
         BotCard {
             HubRow(
-                icon = "☀",
+                icon = QiIcon.Sparkle,
                 title = "全天候主动消息",
                 hint = "每天再按角色自己的性子挑一个时间点找你",
                 switch = bot.proactiveAllDay,
@@ -262,7 +271,7 @@ fun BotLifeScreen(
             )
             RowDivider()
             HubRow(
-                icon = "🕰",
+                icon = QiIcon.Clock,
                 title = "增强型时间感知",
                 hint = "发消息时告诉 Ta 现在几点、你离开多久了",
                 switch = bot.proactiveTimeAware,
@@ -301,7 +310,7 @@ fun BotEvolveScreen(
         Section("自动沉淀人格与记忆")
         BotCard {
             HubRow(
-                icon = "✧",
+                icon = QiIcon.Sparkle,
                 title = "启用进化",
                 hint = "关闭后暂停自动进化。",
                 switch = bot.evolveEnabled,
@@ -336,14 +345,14 @@ fun BotEvolveScreen(
         Section("两份文档")
         BotCard {
             HubRow(
-                icon = "✧",
+                icon = QiIcon.Sparkle,
                 title = "人格",
                 hint = soul.summary.ifBlank { if (soul.isEmpty) "还没有沉淀" else "已沉淀" },
                 arrow = true,
                 onClick = onOpenSoul,
             )
             HubRow(
-                icon = "📝",
+                icon = QiIcon.Document,
                 title = "记忆",
                 hint = when {
                     !bot.memoryEnabled -> "已关闭"
@@ -506,7 +515,7 @@ fun BotVoiceScreen(
         Section("语音条")
         BotCard {
             HubRow(
-                icon = "🔊",
+                icon = QiIcon.Speaker,
                 title = "允许发语音条",
                 hint = "Bot 可以用自己的音色发语音条",
                 switch = bot.voiceEnabled,
@@ -539,13 +548,15 @@ fun BotVoiceScreen(
     }
 }
 
-/** 工具：8 个开关。 */
+/** Bot 可启用的内置工具。 */
 @Composable
 fun BotToolsScreen(
     bot: Bot,
     deviceReady: Boolean,
     calendarReady: Boolean,
+    screenTimeReady: Boolean,
     onBack: () -> Unit,
+    onOpenUsageAccess: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
 ) {
     BotPage(title = "工具", onBack = onBack) {
@@ -555,15 +566,21 @@ fun BotToolsScreen(
                 val ready = when (entry.id) {
                     BotTools.CALENDAR -> calendarReady
                     BotTools.DEVICE -> deviceReady
+                    BotTools.SCREEN_TIME -> screenTimeReady
                     else -> true
                 }
                 HubRow(
-                    icon = "",
+                    icon = null,
                     title = entry.name,
-                    hint = entry.hint,
+                    hint = if (entry.id == BotTools.SCREEN_TIME && ready) {
+                        "查看今日应用使用时长"
+                    } else {
+                        entry.hint
+                    },
                     switch = bot.toolEnabled(entry.id) && ready,
                     onSwitch = if (ready) ({ on -> onToggle(entry.id, on) }) else null,
                     dimmed = !ready,
+                    onClick = if (entry.id == BotTools.SCREEN_TIME && !ready) onOpenUsageAccess else null,
                 )
             }
         }
@@ -581,7 +598,7 @@ fun BotMcpScreen(
     BotPage(title = "MCP 服务器", onBack = onBack) {
         BotCard {
             HubRow(
-                icon = "",
+                icon = null,
                 title = "使用全局 MCP",
                 hint = "使用 MCP 设置里已启用的全部服务器，之后新启用的也会自动可用",
                 switch = bot.useGlobalMcp,
@@ -609,7 +626,7 @@ fun BotSkillsScreen(
     BotPage(title = "技能", onBack = onBack) {
         BotCard {
             HubRow(
-                icon = "",
+                icon = null,
                 title = "使用全局技能",
                 hint = "使用技能管理里已启用的全部技能，之后新增的也会自动可用",
                 switch = bot.useGlobalSkills,
@@ -804,7 +821,7 @@ private fun RowDivider() {
 
 @Composable
 private fun HubRow(
-    icon: String,
+    icon: QiIcon?,
     title: String,
     hint: String? = null,
     switch: Boolean? = null,
@@ -813,24 +830,6 @@ private fun HubRow(
     dimmed: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    val vectorIcon = when (icon) {
-        "🪪", "ℹ" -> QiIcon.Info
-        "💬", "●" -> QiIcon.Chat
-        "✳", "✧" -> QiIcon.Sparkle
-        "▤", "▧", "📄", "📝" -> QiIcon.Document
-        "🤖" -> QiIcon.Robot
-        "🔊" -> QiIcon.Speaker
-        "🔔" -> QiIcon.Bell
-        "⏳", "🕰" -> QiIcon.Clock
-        "🖤" -> QiIcon.Heart
-        "🫧" -> QiIcon.Circle
-        "🔧" -> QiIcon.Gear
-        "⌨" -> QiIcon.Keyboard
-        "📤" -> QiIcon.Upload
-        "🌙" -> QiIcon.CircleHalf
-        "☀" -> QiIcon.Sparkle
-        else -> QiIcon.Info
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -838,7 +837,7 @@ private fun HubRow(
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon.isNotBlank()) {
+        if (icon != null) {
             Box(
                 modifier = Modifier
                     .size(28.dp)
@@ -846,7 +845,7 @@ private fun HubRow(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                QiIcon(vectorIcon, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                QiIcon(icon, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.width(12.dp))
         }

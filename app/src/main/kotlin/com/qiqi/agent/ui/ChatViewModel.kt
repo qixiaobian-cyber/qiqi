@@ -30,6 +30,8 @@ import com.qiqi.agent.data.Group
 import com.qiqi.agent.data.Favorite
 import com.qiqi.agent.data.AppearanceStore
 import com.qiqi.agent.data.ComposerAttachments
+import com.qiqi.agent.data.ConversationRef
+import com.qiqi.agent.data.ConversationReferences
 import com.qiqi.agent.data.EnvRules
 import com.qiqi.agent.data.EnvStore
 import com.qiqi.agent.data.EnvVar
@@ -59,7 +61,10 @@ import com.qiqi.agent.sandbox.SandboxInstaller
 import com.qiqi.agent.sandbox.SandboxLayout
 import com.qiqi.agent.sandbox.SandboxRunner
 import com.qiqi.agent.task.ScheduleTools
+import com.qiqi.agent.task.CloudNoticeRelay
 import com.qiqi.agent.task.ScheduledTask
+import com.qiqi.agent.task.TaskEvent
+import com.qiqi.agent.task.TaskTrigger
 import com.qiqi.agent.task.TaskRunner
 import com.qiqi.agent.task.TaskScheduler
 import com.qiqi.agent.task.TaskStore
@@ -94,7 +99,12 @@ import com.qiqi.agent.voice.VoiceSettings
 import com.qiqi.agent.voice.VoiceStore
 import com.qiqi.agent.voice.VoiceSynth
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -144,6 +154,8 @@ data class UiMessage(
     val author: String? = null,
     /** 这条用户消息引用的原文（「说话人：内容」），仅用于展示。 */
     val quote: String? = null,
+    val inputText: String? = null,
+    val conversationRefs: List<ConversationRef> = emptyList(),
 ) {
     /** 收起时显示的一行摘要：取参数里最有信息量的一个字段。 */
     val argumentSummary: String
@@ -198,15 +210,7 @@ data class QuoteRef(
     val text: String,
 )
 
-/** 引用对话：引用的是另一条会话，发送时带上它的标题与最近几轮正文。 */
-data class ConversationRef(
-    val sessionId: String,
-    val title: String,
-    /** 发给模型的摘要正文；空串表示会话里没有可用正文。 */
-    val digest: String,
-)
-
-/** 引用对话选择面板里的一行：标题 + 最近一句预览。 */
+/** 引用对话候选列表里的一行：标题 + 最近一句预览。 */
 data class QuoteConversation(
     val sessionId: String,
     val title: String,
@@ -329,26 +333,75 @@ data class ProviderDraft(
     val testOk: Boolean = false,
     /** 已拉取、还没加入配置的模型，供「可用模型」抽屉使用。 */
     val availableModels: List<String> = emptyList(),
+    val availableModelDetails: List<com.qiqi.agent.provider.ModelMetadata> = emptyList(),
     val availableOpen: Boolean = false,
 ) {
     val isNew: Boolean get() = id == null
+
+    fun configuration(): ProviderDraft = copy(
+        fetching = false, testing = false, fetchMessage = null, fetchOk = false,
+        testMessage = null, testOk = false, availableModels = emptyList(),
+        availableModelDetails = emptyList(), availableOpen = false,
+    )
+
+    fun withModel(model: com.qiqi.agent.provider.ModelProfile, originalName: String?): ProviderDraft = copy(
+        modelProfiles = if (modelProfiles.any { it.id == model.id }) {
+            modelProfiles.map { if (it.id == model.id) model else it }
+        } else modelProfiles + model,
+        selectedModel = if (selectedModel == originalName) model.name else selectedModel.ifBlank { model.name },
+    )
 }
+
+/** 形象工作室里一张候选图的状态。 */
+sealed interface FaceSlot {
+    data object Empty : FaceSlot
+
+    data object Loading : FaceSlot
+
+    data class Ready(val bitmap: androidx.compose.ui.graphics.ImageBitmap) : FaceSlot
+
+    data class Failed(val message: String) : FaceSlot
+}
+
+/** 任务编辑器里正在填的表单。页面被 pop 重建时靠它把输入找回来。 */
+data class TaskEditorDraft(
+    val id: String? = null,
+    val name: String = "",
+    val prompt: String = "",
+    val enabled: Boolean = true,
+    val trigger: TaskTrigger = TaskTrigger.DAILY,
+    val event: TaskEvent = TaskEvent.BOOT,
+    val timeZone: String = "",
+    val hour: String = "8",
+    val minute: String = "00",
+    val interval: String = "60",
+    val delay: String = "3",
+    val newSession: Boolean = false,
+    val sessionId: String? = null,
+    val notice: String = "",
+    val noticeTitle: String = "",
+    val cloudRelay: Boolean = true,
+    val scroll: Int = 0,
+)
 
 data class ChatUiState(
     val sessions: List<StoredSession> = emptyList(),
     val currentSessionId: String? = null,
+    /** 会话还没从磁盘恢复完。此时不要画空状态，否则启动会闪一帧「你好」。 */
+    val restoringSession: Boolean = true,
     val messages: List<UiMessage> = emptyList(),
     val input: String = "",
     /** 待发送附件。发送后清空，文件本身留在工作区。 */
     val attachments: List<PendingAttachment> = emptyList(),
     /** 正在引用的对话；发送时附在正文前并显示在气泡里。 */
     val quote: QuoteRef? = null,
-    /** 正在引用的另一条对话（「引用对话」菜单项）。 */
-    val conversationQuote: ConversationRef? = null,
-    /** 引用对话选择面板里可选的会话列表。 */
+    /** 输入栏里被 @ 引用的对话（「引用对话」菜单项），发送时以 <referenced_conversations> 带给模型。 */
+    val referencedConversations: List<ConversationRef> = emptyList(),
+    /** 引用对话候选列表。 */
     val quoteConversations: List<QuoteConversation> = emptyList(),
-    /** 引用对话选择面板是否打开。 */
+    /** 引用对话候选列表是否打开（输入框末尾的 @ 触发）。 */
     val quotePickerOpen: Boolean = false,
+    val quotePickerBusy: Boolean = false,
     /** 计划模式：只做只读调研，不给写类工具。 */
     val planMode: Boolean = false,
     /** 本会话目标，非空时写进系统提示。 */
@@ -358,6 +411,7 @@ data class ChatUiState(
     val filePicking: Boolean = false,
     val cameraPicking: Boolean = false,
     val isRunning: Boolean = false,
+    val preparingSend: Boolean = false,
     /** 已暂停。暂停时保留当前内容，等待用户继续或发新消息。 */
     val paused: Boolean = false,
     val pendingApproval: PendingApproval? = null,
@@ -365,6 +419,7 @@ data class ChatUiState(
     val error: String? = null,
     val providers: ProviderCatalogState = ProviderCatalogState(),
     val draft: ProviderDraft? = null,
+    val providerBaseline: ProviderDraft? = null,
     val capabilities: DeviceCapabilities = DeviceCapabilities(),
     /** 后台运行的三项基础权限。 */
     val background: BackgroundStatus = BackgroundStatus(),
@@ -382,6 +437,8 @@ data class ChatUiState(
     /** 页面栈，最后一个是当前页。返回即 pop。 */
     val stack: List<Screen> = listOf(Screen.Chat),
     val sessionMenuOpen: Boolean = false,
+    /** 点了主对话的删除：弹框告知要先去设置里换主对话。 */
+    val mainSessionDeleteBlocked: Boolean = false,
     /** 上下文窗口面板。 */
     val contextSheetOpen: Boolean = false,
     /** 上下文占用估算，打开面板或跑完一轮时刷新。 */
@@ -457,6 +514,73 @@ data class ChatUiState(
     val sandboxDiagnosing: Boolean = false,
     /** 定时任务列表。 */
     val tasks: List<ScheduledTask> = emptyList(),
+    /** Bot 详情页当前页签。放在这里而不是 Composable 里：进子页再返回时页面会重建。 */
+    val botProfilePane: Int = 0,
+    /** 页签属于哪个 Bot。换了 Bot 要重置，否则 A 的页签会串到 B。 */
+    val botProfilePaneOwner: String? = null,
+    /** 形象页正在编辑的描述与风格，同样按 Bot 隔离。 */
+    val botLookPrompt: String = "",
+    val botLookStyle: String = "",
+    val botLookOwner: String? = null,
+
+    /** 聊天列表滚动位置：页面被重建时靠它回到原处。 */
+    val chatScrollIndex: Int = 0,
+    val chatScrollOffset: Int = 0,
+    val chatScrollSessionId: String? = null,
+
+    /** 各轮过程（工具/思考）的折叠状态，键是轮的 turnKey。 */
+    val collapsedTurns: Map<String, Boolean> = emptyMap(),
+
+    /** 上一轮结束后短暂的笑 / 惊表情，过了就回到待命。 */
+    val faceAfterglow: FaceMood? = null,
+
+    /** 形象工作室选择的图像供应商与模型。 */
+    val faceProviderId: String? = null,
+    val faceModel: String? = null,
+    /** 形象工作室：四张候选图各自的状态（空 / 画中 / 画好了 / 失败）。 */
+    val faceSlots: List<FaceSlot> = List(4) { FaceSlot.Empty },
+    /** 正在画四张。 */
+    val faceDrawing: Boolean = false,
+    /** 各状态图的进度：已画好几张 / 共几张。 */
+    val faceMoodDone: Int = 0,
+    val faceMoodTotal: Int = 0,
+    /** 形象相关的一次性提示，例如「没配图像模型」。 */
+    val faceMessage: String? = null,
+
+    /** 形象工作室自选视频的选择与预览。 */
+    val faceClipPicking: Boolean = false,
+    val faceClipBotId: String? = null,
+    val faceClipMood: FaceMood? = null,
+    val faceClipStage: com.qiqi.agent.data.BotFaces.ClipStage? = null,
+    val faceClipMessage: String? = null,
+    val faceMotionBusy: Boolean = false,
+    val faceMotionProgress: String? = null,
+
+    /** 各设置页当前页签。页面 pop 后 Composable 会重建，只能存这里。 */
+    val backupTab: Int = 0,
+    val mcpTab: Int = 0,
+    val providerEditTab: Int = 0,
+    val providerModelTab: Int = 0,
+    val providerModelListIndex: Int = 0,
+    val providerModelListOffset: Int = 0,
+    val providerModelQuery: String = "",
+
+    /** 输入到一半的表单，跨页面保留。 */
+    val imTokenDraft: String = "",
+    val imSecretDraft: String = "",
+    val cloudEmailDraft: String = "",
+    val cloudPasswordDraft: String = "",
+    val cloudCodeDraft: String = "",
+    val skillPasteDraft: String = "",
+    val skillPasteOpen: Boolean = false,
+    val skillGithubOpen: Boolean = false,
+    val skillGithubDraft: String = "",
+    val memoryAddText: String = "",
+    val memoryEditText: String = "",
+    val taskEditorDraft: TaskEditorDraft? = null,
+    val browserUrlDraft: String = "",
+    val envKeyDraft: String = "",
+    val envValueDraft: String = "",
     /** 语音播报设置。 */
     val voice: VoiceSettings = VoiceSettings(),
     /** 正在朗读的消息 id，用于把按钮变成停止。 */
@@ -469,6 +593,10 @@ data class ChatUiState(
     val skillMessage: String? = null,
     /** 正在编辑的模型。非空时盖住供应商编辑页。 */
     val modelDraft: com.qiqi.agent.provider.ModelProfile? = null,
+    val modelOriginal: com.qiqi.agent.provider.ModelProfile? = null,
+    val modelDetecting: Boolean = false,
+    val modelDetectMessage: String? = null,
+    val modelExtraBodyDraft: String = "",
     /** 正在等用户选技能文件。由 Activity 拉起 SAF 后清掉。 */
     val skillPicking: Boolean = false,
     /** 一次性提示，例如「已复制」。 */
@@ -578,6 +706,14 @@ data class ChatUiState(
     val effectiveProvider: ProviderProfile? get() = providers.effectiveProvider
     val effectiveModel: String? get() = providers.effectiveModel
 
+    /** 形象当前表情：等审批 → 等你回复，在跑 → 干活中，其余看上一轮的余晖。 */
+    val faceMood: FaceMood
+        get() = when {
+            pendingApproval != null || pendingHandOver != null -> FaceMood.WAITING
+            isRunning -> FaceMood.WORKING
+            else -> faceAfterglow ?: FaceMood.IDLE
+        }
+
     /** 没有任何可用供应商时，首屏要引导用户去配置。 */
     val needsSetup: Boolean get() = providers.profiles.none { it.isUsable }
 
@@ -653,6 +789,19 @@ data class ChatUiState(
 
     /** 界面上的应用名字：用户改过就用它，没改过还是「七七」。 */
     val appName: String get() = profile.displayName
+}
+
+private fun parseModelExtraBody(text: String): Map<String, String> = buildMap {
+    text.lineSequence().forEach { line ->
+        val index = line.indexOf('=')
+        if (index <= 0) return@forEach
+        val key = line.substring(0, index).trim()
+        if (key.isNotEmpty()) put(key, line.substring(index + 1).trim())
+    }
+}
+
+private fun isModelExtraBodyValid(text: String): Boolean = text.lineSequence().all { line ->
+    line.isBlank() || line.indexOf('=') > 0 && line.substring(0, line.indexOf('=')).isNotBlank()
 }
 
 /** 默认 Bot 的一次性标记，存在 SharedPreferences 里。 */
@@ -734,21 +883,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         launcher = AppLauncher(getApplication()),
     )
 
+    private val savedFaceSelection = FaceImageGen.savedSelection(app)
     private val _state = MutableStateFlow(
-        ChatUiState(providers = providerStore.load(), voice = voiceStore.load()),
+        ChatUiState(
+            providers = providerStore.load(),
+            voice = voiceStore.load(),
+            faceProviderId = savedFaceSelection.first,
+            faceModel = savedFaceSelection.second,
+        ),
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private val history = mutableListOf<Message>()
+    private val runQueue = ChatRunQueue(viewModelScope)
     private var runJob: Job? = null
+    private var sendPreparation: Job? = null
+    private var contextUsageJob: Job? = null
+    private var conversationVersion = 0L
     private var approvalChannel: Channel<ApprovalDecision>? = null
     private var handOverChannel: Channel<Boolean>? = null
 
     /** 当前运行的循环，用于暂停与插话。 */
     private var currentLoop: AgentLoop? = null
-
-    /** 本轮中止后待发的新消息，由 runAgent 收尾时接手。 */
-    private var pendingResend: String? = null
 
     /** 「仍然发送」点过一次后放过这一次检查，发完就复位。 */
     private var skipContextGuard = false
@@ -779,6 +935,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     cloudSync.account() == null,
             )
         }
+        // 同步恢复上次停留的会话：必须在第一帧之前完成，否则会先闪一帧空白。
+        restoreLastSessionNow()
         // 已登录就静默同步一次七站，保证启动后额度与令牌是最新的
         if (cloudSync.account() != null) syncQizhanProvider()
         DreamScheduler.sync(getApplication(), generalStore.load().dreamEnabled)
@@ -790,9 +948,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val tasks = taskStore.list()
             _state.update { it.copy(tasks = tasks) }
-            // 应用被重装或系统清理过 WorkManager 后，调度会丢。
-            // 每次启动重新注册一遍，与当前配置对齐。
-            tasks.filter { it.enabled }.forEach { TaskScheduler.apply(getApplication(), it) }
+            // 只补齐系统里缺失的调度，不重置已存在的周期任务。
+            TaskScheduler.restore(getApplication(), tasks)
         }
         viewModelScope.launch {
             // 从老版本升上来时索引还是空的（也可能被系统清过库），补建一遍
@@ -824,9 +981,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             importLegacyMemory()
             val sessions = sessionStore.listSessions()
             _state.update { it.copy(sessions = sessions) }
-            // 每个 Bot 自己一套会话：启动时打开当前所有者最近的那个
-            val mine = sessions.filter { it.botId == _state.value.activeBotId }
-            if (mine.isEmpty()) newSession() else loadSession(mine.first().id)
+            // 会话内容已经在 restoreLastSessionNow() 里同步恢复过了，
+            // 这里只补列表；如果当时没恢复到（首次启动、上次的会话被删），再补一次。
+            if (_state.value.currentSessionId == null && _state.value.messages.isEmpty()) {
+                val mine = sessions.filter { it.botId == _state.value.activeBotId }
+                if (mine.isEmpty()) newSession() else loadSession(mine.first().id)
+            } else {
+                _state.update { it.copy(restoringSession = false) }
+            }
         }
         // 凌晨的复盘在后台线程写完会话，前台进程不会被通知；回到前台时补一次列表
         ProcessLifecycleOwner.get().lifecycle.addObserver(
@@ -1410,6 +1572,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** 账号页只出现一次。 */
         const val KEY_WELCOME_DONE = "done"
+        const val KEY_LAST_SESSION = "last_session"
     }
 
     fun openSessions() = _state.update { it.copy(stack = listOf(Screen.Chat)) }
@@ -1510,13 +1673,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openContextSheet() {
-        _state.update {
-            it.copy(
-                // 工具清单只有跑过一轮才知道，重开面板时沿用上一轮的值
-                contextUsage = buildContextUsage(it.contextUsage?.toolTokens ?: 0),
-                contextSheetOpen = true,
-            )
-        }
+        _state.update { it.copy(contextSheetOpen = true) }
+        refreshContextUsage()
     }
 
     fun closeContextSheet() = _state.update { it.copy(contextSheetOpen = false) }
@@ -1553,7 +1711,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     summaryUpTo = it.summaryUpTo + split.summarized.size,
                 )
             }
-            _state.update { it.copy(contextUsage = buildContextUsage(it.contextUsage?.toolTokens ?: 0)) }
+            refreshContextUsage()
             send()
         }
     }
@@ -1596,7 +1754,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             // 占用要用新的摘要重算，必须在上面那次更新之后
-            _state.update { it.copy(contextUsage = buildContextUsage(it.contextUsage?.toolTokens ?: 0)) }
+            refreshContextUsage()
             _state.value.currentSessionId?.let { persist(it) }
         }
     }
@@ -1649,10 +1807,64 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteCurrentSession() {
-        val id = _state.value.currentSessionId ?: return
-        _state.update { it.copy(sessionMenuOpen = false) }
-        deleteSession(id)
+    fun clearCurrentHistory() {
+        val state = _state.value
+        val sessionId = state.currentSessionId ?: return
+        if (state.isGroupChat) return
+        if (state.isRunning) {
+            _state.update { it.copy(toast = "请等当前回复结束后再清空") }
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                val current = sessionStore.load(sessionId) ?: error("主对话不存在")
+                val saved = sessionStore.save(
+                    current.copy(messages = emptyList(), contextSummary = null, summaryUpTo = 0),
+                )
+                historyIndex.indexSession(saved)
+
+                val pathPattern = Regex("（附件：[^\\n]*? → (.+?)）")
+                val pathsIn = { session: StoredSession ->
+                    session.messages.flatMap { message ->
+                        pathPattern.findAll(message.parts.mapNotNull { it.text }.joinToString(System.lineSeparator()))
+                            .map { it.groupValues[1] }
+                            .toList()
+                    }.toSet()
+                }
+                val currentPaths = pathsIn(current)
+                val retainedPaths = buildSet {
+                    sessionStore.listSessions().forEach { other ->
+                        if (other.id != sessionId) {
+                            sessionStore.load(other.id)?.let { addAll(pathsIn(it)) }
+                        }
+                    }
+                }
+                val attachmentRoot = ComposerAttachments.dir(getApplication()).canonicalFile
+                currentPaths.filterNot { it in retainedPaths }.forEach { path ->
+                    val file = runCatching { java.io.File(path).canonicalFile }.getOrNull()
+                    if (file?.parentFile == attachmentRoot) file.delete()
+                }
+                history.clear()
+            }
+            _state.update {
+                if (result.isFailure) {
+                    it.copy(toast = "清空聊天记录失败")
+                } else {
+                    it.copy(
+                        messages = emptyList(),
+                        input = "",
+                        attachments = emptyList(),
+                        quote = null,
+                        referencedConversations = emptyList(),
+                        quotePickerOpen = false,
+                        contextSummary = null,
+                        summaryUpTo = 0,
+                        sessions = sessionStore.listSessions(),
+                        toast = "聊天记录已清空",
+                    )
+                }
+            }
+        }
     }
 
     fun openMcp() = push(Screen.Mcp)
@@ -1701,14 +1913,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val lastUserIndex = messages.indexOfLast { it.role == UiMessage.Role.USER }
         if (lastUserIndex < 0) return
 
-        val userText = messages[lastUserIndex].text
+        val userMessage = messages[lastUserIndex]
+        val userText = userMessage.inputText ?: userMessage.text
         // 截到这条用户消息为止（含），之后的全部重来
         while (history.isNotEmpty() && history.last() !is Message.User) history.removeAt(history.lastIndex)
         if (history.isNotEmpty()) history.removeAt(history.lastIndex)
 
         val trimmed = messages.take(lastUserIndex + 1)
         _state.update { it.copy(messages = trimmed, error = null) }
-        _state.update { it.copy(input = userText) }
+        _state.update {
+            it.copy(input = userText, referencedConversations = userMessage.conversationRefs)
+        }
         send()
     }
 
@@ -1754,6 +1969,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         // 历史按消息类型删：从尾部把非 User 的都去掉，再核对这条的文本
         while (history.isNotEmpty() && history.last() !is Message.User) history.removeAt(history.lastIndex)
+        val targetUser = history.lastOrNull() as? Message.User
         if (history.isNotEmpty()) history.removeAt(history.lastIndex)
 
         val images = message.images
@@ -1761,16 +1977,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 messages = messages.take(index + 1),
                 error = null,
-                input = message.text,
+                input = message.inputText ?: message.text,
+                referencedConversations = message.conversationRefs,
                 attachments = emptyList(),
                 isRunning = true,
             )
         }
+        val replayUser = targetUser?.let { previous ->
+            val modelParts = buildList {
+                ConversationReferences.context(message.conversationRefs)?.let { add(ContentPart.Text(it)) }
+                message.quote?.takeUnless { it.startsWith("对话「") }?.let {
+                    add(ContentPart.Text("（引用$it）"))
+                }
+                (message.inputText ?: message.text).takeIf { it.isNotBlank() }?.let { add(ContentPart.Text(it)) }
+                images.forEach { add(ContentPart.Image(it)) }
+            }
+            Message.User(modelParts)
+        }
+        if (replayUser != null) history += replayUser
         // 界面上的这条已经在列表里了，直接跑下一轮；文本已回填输入框供再次编辑
         val group = _state.value.activeGroup
         if (group != null) {
             val id = _state.value.currentSessionId
-            runJob = viewModelScope.launch { runGroupTurn(id, group, message.text) }
+            launchTurn {
+                runGroupTurn(id, group, ConversationReferences.removeMentions(message.inputText ?: message.text))
+            }
             if (message.text.isBlank() && images.isNotEmpty()) {
                 _state.update { it.copy(input = "") }
             }
@@ -1778,7 +2009,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val target = chatTarget() ?: return
         val (provider, model, bot) = target
-        runJob = viewModelScope.launch { runAgent(_state.value.currentSessionId, provider, model, bot) }
+        launchTurn { runAgent(_state.value.currentSessionId, provider, model, bot) }
         if (message.text.isBlank() && images.isNotEmpty()) {
             _state.update { it.copy(input = "") }
         }
@@ -1802,7 +2033,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 messages = messages.take(index),
-                input = message.text,
+                input = message.inputText ?: message.text,
+                referencedConversations = message.conversationRefs,
                 error = null,
             )
         }
@@ -2448,6 +2680,55 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * 原会话一条都不动——分支的意义就是「从这里换个说法再走一遍」，
      * 改原会话会把用户想留着的那条线也改掉。
      */
+    fun editMessageInNewConversation(id: String) {
+        closeUserMessageMenu()
+        val state = _state.value
+        if (state.isRunning) return
+        val index = state.messages.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val source = state.currentSession ?: run {
+            _state.update { it.copy(toast = "原消息已不存在，无法从这里开新对话") }
+            return
+        }
+        val message = state.messages[index]
+        val cut = state.messages.take(index)
+        viewModelScope.launch {
+            val stored = history.filterNot { it is Message.System }
+                .take(cut.size)
+                .map { it.toStored() }
+            val merged = stored.mapIndexed { i, item ->
+                val view = cut.getOrNull(i) ?: return@mapIndexed item
+                item.copy(
+                    tokens = view.tokens,
+                    at = view.at,
+                    toolArguments = view.toolArguments,
+                    reasoning = view.reasoning,
+                    reasoningMs = view.reasoningMs,
+                    quote = view.quote,
+                    displayText = view.text.takeIf { view.conversationRefs.isNotEmpty() },
+                    inputText = view.inputText,
+                    conversationRefs = view.conversationRefs,
+                )
+            }
+            val created = sessionStore.create(
+                title = (source.title.ifBlank { "对话" } + " · 新对话").take(40),
+                botId = source.botId,
+                groupId = source.groupId,
+            )
+            val saved = sessionStore.save(created.copy(messages = merged))
+            historyIndex.indexSession(saved)
+            _state.update { it.copy(sessions = sessionStore.listSessions()) }
+            loadSession(created.id)
+            _state.update {
+                it.copy(
+                    input = message.inputText ?: message.text,
+                    referencedConversations = message.conversationRefs,
+                    toast = "已在新对话中打开草稿",
+                )
+            }
+        }
+    }
+
     fun branchMessage(id: String) {
         closeUserMessageMenu()
         val index = _state.value.messages.indexOfFirst { it.id == id }
@@ -2468,6 +2749,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     toolArguments = view.toolArguments,
                     reasoning = view.reasoning,
                     reasoningMs = view.reasoningMs,
+                    quote = view.quote,
+                    displayText = view.text.takeIf { view.conversationRefs.isNotEmpty() },
+                    inputText = view.inputText,
+                    conversationRefs = view.conversationRefs,
                 )
             }
             val title = (source?.title?.takeIf { it.isNotBlank() } ?: "对话") + " · 分支"
@@ -3496,20 +3781,54 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(tasks = taskStore.list()) }
     }
 
+    fun restoreTaskSchedules() {
+        viewModelScope.launch {
+            val tasks = taskStore.list()
+            TaskScheduler.restore(getApplication(), tasks)
+            val relay = CloudNoticeRelay(getApplication())
+            // 先把漏掉的补弹出来，再重新登记接下来的
+            relay.catchUp()
+            relay.syncAll(tasks)
+        }
+    }
+
     fun saveTask(task: ScheduledTask) {
         viewModelScope.launch {
-            taskStore.save(task)
-            // 触发规则或启停变了，WorkManager 里的调度要跟着换
-            TaskScheduler.apply(getApplication(), task)
-            _state.update { it.copy(tasks = taskStore.list()) }
+            try {
+                taskStore.save(task)
+                TaskScheduler.applyAndAwait(getApplication(), task)
+                val relay = CloudNoticeRelay(getApplication())
+                if (task.enabled && task.cloudRelay) {
+                    relay.publish(task, task.nextRunAt())
+                } else {
+                    relay.withdraw(task.id)
+                }
+                _state.update { it.copy(tasks = taskStore.list()) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        tasks = taskStore.list(),
+                        toast = "任务已保存，但系统调度失败：${error.message ?: "请检查后台权限"}",
+                    )
+                }
+            }
         }
     }
 
     fun deleteTask(id: String) {
         viewModelScope.launch {
-            TaskScheduler.cancel(getApplication(), id)
-            taskStore.delete(id)
-            _state.update { it.copy(tasks = taskStore.list()) }
+            try {
+                TaskScheduler.cancelAndAwait(getApplication(), id)
+                taskStore.delete(id)
+                CloudNoticeRelay(getApplication()).withdraw(id)
+                _state.update { it.copy(tasks = taskStore.list()) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(toast = "删除任务失败：${error.message ?: "系统调度未能取消"}") }
+            }
         }
     }
 
@@ -3693,7 +4012,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 会话 ----------
 
-    fun updateInput(text: String) = _state.update { it.copy(input = text) }
+    fun updateInput(text: String) {
+        _state.update {
+            it.copy(input = text, referencedConversations = ConversationReferences.active(text, it.referencedConversations))
+        }
+        if (_state.value.groupMembers.isEmpty() && ConversationReferences.query(text) != null) {
+            openQuotePicker()
+        } else if (_state.value.quotePickerOpen) {
+            closeQuotePicker()
+        }
+    }
 
     /** 输入栏「+」→ 应用：把 MCP 服务器名写进输入框，让模型这一轮优先用它。 */
     fun useApp(server: McpServerConfig) = _state.update {
@@ -3710,14 +4038,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 引用对话 ----------
 
-    /**
-     * 打开「引用对话」：列出除当前会话之外的其它会话（对应 BotHub 的对话选择面板）。
-     * 读正文在主线程外面做，只取最近几条消息生成预览。
-     */
+    private var quotePickerJob: Job? = null
+
+    fun beginConversationMention() {
+        val text = _state.value.input.trimEnd()
+        val next = when {
+            ConversationReferences.query(text) != null -> text
+            text.isEmpty() -> "@"
+            else -> "$text @"
+        }
+        updateInput(next)
+        openQuotePicker()
+    }
+
     fun openQuotePicker() {
-        _state.update { it.copy(quotePickerOpen = true, quoteConversations = emptyList()) }
-        viewModelScope.launch {
-            val currentId = _state.value.currentSessionId
+        if (_state.value.quotePickerOpen) return
+        val currentId = _state.value.currentSessionId
+        quotePickerJob?.cancel()
+        _state.update { it.copy(quotePickerOpen = true, quotePickerBusy = true, quoteConversations = emptyList()) }
+        quotePickerJob = viewModelScope.launch {
             val items = withContext(Dispatchers.IO) {
                 sessionStore.listSessions()
                     .filter { it.id != currentId }
@@ -3725,11 +4064,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         val loaded = sessionStore.load(summary.id)
                         val last = loaded?.messages
                             ?.lastOrNull { it.role == "user" || it.role == "assistant" }
-                        val preview = last?.parts
-                            ?.mapNotNull { it.text }
-                            ?.joinToString(" ")
-                            ?.trim()
-                            .orEmpty()
+                        val preview = last?.let {
+                            it.displayText ?: it.parts.mapNotNull { part -> part.text }.joinToString(" ")
+                        }.orEmpty()
                         QuoteConversation(
                             sessionId = summary.id,
                             title = summary.title.ifBlank { "未命名对话" },
@@ -3738,44 +4075,57 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
             }
-            _state.update { it.copy(quoteConversations = items) }
-        }
-    }
-
-    fun closeQuotePicker() = _state.update { it.copy(quotePickerOpen = false) }
-
-    /** 选中一条会话作为引用：把它的最近几轮对话拼成摘要，发送时带给模型。 */
-    fun pickQuoteConversation(sessionId: String) {
-        viewModelScope.launch {
-            val session = withContext(Dispatchers.IO) { sessionStore.load(sessionId) }
-            if (session == null) {
-                _state.update { it.copy(quotePickerOpen = false, toast = "原对话已删除" ) }
-                return@launch
-            }
-            val lines = session.messages
-                .filter { it.role == "user" || it.role == "assistant" }
-                .mapNotNull { message ->
-                    val text = message.parts.mapNotNull { it.text }.joinToString("\n").trim()
-                    if (text.isEmpty()) return@mapNotNull null
-                    val who = if (message.role == "user") "我" else (message.author ?: "助手")
-                    "$who：$text"
-                }
-                .takeLast(20)
-            val digest = lines.joinToString("\n").take(4000)
             _state.update {
-                it.copy(
-                    conversationQuote = ConversationRef(
-                        sessionId = session.id,
-                        title = session.title.ifBlank { "未命名对话" },
-                        digest = digest,
-                    ),
-                    quotePickerOpen = false,
-                )
+                if (it.currentSessionId != currentId || !it.quotePickerOpen) it
+                else it.copy(quoteConversations = items, quotePickerBusy = false)
             }
         }
     }
 
-    fun clearConversationQuote() = _state.update { it.copy(conversationQuote = null) }
+    fun closeQuotePicker() {
+        quotePickerJob?.cancel()
+        _state.update { it.copy(quotePickerOpen = false, quotePickerBusy = false, quoteConversations = emptyList()) }
+    }
+
+    fun pickQuoteConversation(sessionId: String) {
+        val source = _state.value
+        if (!source.quotePickerOpen || sessionId == source.currentSessionId) return
+        val existing = source.referencedConversations.firstOrNull { it.sessionId == sessionId }
+        if (existing == null && source.referencedConversations.size >= ConversationReferences.MAX_COUNT) {
+            _state.update { it.copy(toast = "每条消息最多引用 3 个对话") }
+            return
+        }
+        quotePickerJob?.cancel()
+        _state.update { it.copy(quotePickerBusy = true) }
+        quotePickerJob = viewModelScope.launch {
+            val session = sessionStore.load(sessionId)
+            val ref = session?.let {
+                withContext(Dispatchers.IO) {
+                    ConversationRef(it.id, it.title.ifBlank { "未命名对话" }, ConversationReferences.excerpt(it.messages))
+                }
+            }
+            _state.update { state ->
+                if (state.currentSessionId != source.currentSessionId || state.input != source.input || !state.quotePickerOpen) {
+                    state
+                } else if (ref == null) {
+                    state.copy(quotePickerBusy = false, toast = "原对话已删除")
+                } else {
+                    state.copy(
+                        input = if (existing != null) source.input.substringBeforeLast('@')
+                            else ConversationReferences.insert(source.input, ref.sessionId),
+                        referencedConversations = state.referencedConversations.filterNot { it.sessionId == ref.sessionId } + ref,
+                        quotePickerOpen = false,
+                        quotePickerBusy = false,
+                        quoteConversations = emptyList(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeConversationRef(sessionId: String) {
+        updateInput(ConversationReferences.remove(_state.value.input, sessionId))
+    }
 
     /** 选中一条消息作为引用；只收有正文的用户/助手消息。 */
     fun pickQuote(messageId: String) {
@@ -3878,8 +4228,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissError() = _state.update { it.copy(error = null) }
 
-    fun newSession() {
+    private fun cancelConversationWork() {
+        conversationVersion++
+        sendPreparation?.cancel()
+        runQueue.cancel()
         runJob?.cancel()
+        _state.update { it.copy(preparingSend = false, isRunning = false, pendingApproval = null, pendingHandOver = null) }
+    }
+
+    fun newSession() {
+        closeQuotePicker()
+        cancelConversationWork()
         // 先不落盘：切过来看看不写消息的话，不该在抽屉里留一条空会话
         history.clear()
         _state.update {
@@ -3890,7 +4249,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 error = null,
                 attachments = emptyList(),
                 quote = null,
-                conversationQuote = null,
+                referencedConversations = emptyList(),
                 quotePickerOpen = false,
                 planMode = false,
                 goal = null,
@@ -3899,12 +4258,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 contextSummary = null,
                 summaryUpTo = 0,
                 compressing = false,
+                restoringSession = false,
             )
         }
     }
 
     fun openSession(id: String) {
-        runJob?.cancel()
+        closeQuotePicker()
+        cancelConversationWork()
         viewModelScope.launch { loadSession(id) }
     }
 
@@ -3913,9 +4274,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * 否则顶栏显示的人格与实际对话用的模型会对不上。
      */
     private suspend fun loadSession(id: String) {
+        closeQuotePicker()
         val session = sessionStore.load(id) ?: return
         // 旧版本把系统提示词也存进了会话，别把它当消息显示
         val visible = session.messages.filterNot { it.role == "system" }
+        // 记下当前停留的会话，下次启动直接回到这里
+        welcomePrefs.edit().putString(KEY_LAST_SESSION, id).apply()
         com.qiqi.agent.life.AppState.activeSessionId = id
         com.qiqi.agent.life.AppState.activeBotId = session.botId
         history.clear()
@@ -3936,6 +4300,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 activeBotId = if (groupId != null) null else (file?.activeId ?: it.activeBotId),
                 activeGroupId = groupId,
                 currentSessionId = id,
+                input = "",
                 sessions = sessionStore.listSessions(),
                 planMode = session.planMode,
                 goal = session.goal,
@@ -3944,50 +4309,92 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 compressing = false,
                 attachments = emptyList(),
                 quote = null,
-                conversationQuote = null,
+                referencedConversations = emptyList(),
                 quotePickerOpen = false,
-                messages = visible.map { stored ->
-                    UiMessage(
-                        role = when (stored.role) {
-                            "user" -> UiMessage.Role.USER
-                            "assistant" -> UiMessage.Role.ASSISTANT
-                            "tool" -> UiMessage.Role.TOOL
-                            else -> UiMessage.Role.SYSTEM
-                        },
-                        text = stored.parts.joinToString("") { it.text.orEmpty() }
-                            .ifBlank { stored.toolResults.joinToString("\n") { r -> r.content } },
-                        isError = stored.toolResults.any { it.isError },
-                        taskName = stored.taskName,
-                        tokens = stored.tokens,
-                        // 旧数据没有时间，用会话更新时间兑一个，避免时间分隔全部堆到开头
-                        at = stored.at.takeIf { it > 0 } ?: session.updatedAt,
-                        toolArguments = stored.toolArguments
-                            .ifBlank { stored.toolCalls.firstOrNull()?.arguments.orEmpty() },
-                        reasoning = stored.reasoning,
-                        reasoningMs = stored.reasoningMs,
-                        images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
-                        author = stored.author,
-                        quote = stored.quote,
-                    )
-                },
+                messages = toUiMessages(session),
                 error = null,
+                restoringSession = false,
             )
         }
         // 重开会话时先把用量算出来，顶栏圆环不用等下一轮才有值
-        _state.update { it.copy(contextUsage = buildContextUsage(0)) }
+        refreshContextUsage(0)
+    }
+
+    /** 把一个存储会话的消息转成界面消息。启动恢复与会话切换共用。 */
+    private fun toUiMessages(session: StoredSession): List<UiMessage> =
+        session.messages.filterNot { it.role == "system" }.map { stored ->
+            UiMessage(
+                role = when (stored.role) {
+                    "user" -> UiMessage.Role.USER
+                    "assistant" -> UiMessage.Role.ASSISTANT
+                    "tool" -> UiMessage.Role.TOOL
+                    else -> UiMessage.Role.SYSTEM
+                },
+                text = stored.displayText ?: stored.parts.joinToString("") { it.text.orEmpty() }
+                    .ifBlank { stored.toolResults.joinToString("\n") { r -> r.content } },
+                inputText = stored.inputText,
+                conversationRefs = stored.conversationRefs,
+                isError = stored.toolResults.any { it.isError },
+                taskName = stored.taskName,
+                tokens = stored.tokens,
+                // 旧数据没有时间，用会话更新时间兑一个，避免时间分隔全部堆到开头
+                at = stored.at.takeIf { it > 0 } ?: session.updatedAt,
+                toolArguments = stored.toolArguments
+                    .ifBlank { stored.toolCalls.firstOrNull()?.arguments.orEmpty() },
+                reasoning = stored.reasoning,
+                reasoningMs = stored.reasoningMs,
+                images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
+                author = stored.author,
+                quote = stored.quote,
+            )
+        }
+
+    /**
+     * 启动时同步恢复上次停留的会话。
+     *
+     * 必须在 init 里、第一帧之前跑完：用协程的话会先渲染一帧空列表，
+     * 表现为「打开应用闪一下空白」。
+     */
+    private fun restoreLastSessionNow() {
+        val id = welcomePrefs.getString(KEY_LAST_SESSION, null) ?: return
+        val session = sessionStore.loadNow(id) ?: return
+        val visible = session.messages.filterNot { it.role == "system" }
+        com.qiqi.agent.life.AppState.activeSessionId = id
+        com.qiqi.agent.life.AppState.activeBotId = session.botId
+        history.clear()
+        history += visible.map { it.toDomain() }
+        _state.update {
+            it.copy(
+                currentSessionId = id,
+                activeGroupId = session.groupId,
+                messages = toUiMessages(session),
+                planMode = session.planMode,
+                goal = session.goal,
+                contextSummary = session.contextSummary,
+                summaryUpTo = session.summaryUpTo,
+                restoringSession = false,
+            )
+        }
     }
 
     fun deleteSession(id: String) {
         // 主对话是每个 Bot 的底线，删了就没了；要换先在 Bot 设置里换主对话
         if (_state.value.bots.any { it.mainSessionId == id }) {
-            _state.update { it.copy(toast = "主对话不能删除；想换请在 Bot 设置里指定新的主对话") }
+            _state.update { it.copy(mainSessionDeleteBlocked = true) }
             return
         }
         viewModelScope.launch {
             sessionStore.delete(id)
             historyIndex.removeSession(id)
             val remaining = sessionStore.listSessions()
-            _state.update { it.copy(sessions = remaining) }
+            _state.update { state ->
+                val removedRef = state.referencedConversations.any { it.sessionId == id }
+                state.copy(
+                    sessions = remaining,
+                    input = if (removedRef) ConversationReferences.remove(state.input, id) else state.input,
+                    referencedConversations = state.referencedConversations.filterNot { it.sessionId == id },
+                )
+            }
             if (_state.value.currentSessionId == id) {
                 val groupId = _state.value.activeGroupId
                 val mine = if (groupId != null) {
@@ -3999,6 +4406,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    fun dismissMainSessionDeleteBlocked() =
+        _state.update { it.copy(mainSessionDeleteBlocked = false) }
 
     // ---------- 供应商 ----------
 
@@ -4232,7 +4642,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 一个群下面可以有很多个会话，这里只是把群当成「所有者」切过去。 */
     fun switchToGroup(groupId: String) {
         val group = _state.value.groups.firstOrNull { it.id == groupId } ?: return
-        runJob?.cancel()
+        cancelConversationWork()
         _state.update { it.copy(activeGroupId = group.id, activeBotId = null, botSwitcherOpen = false) }
         viewModelScope.launch {
             val latest = sessionStore.listSessions().firstOrNull { it.groupId == group.id }
@@ -4244,7 +4654,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshGroupIfOpen(groupId: String) {
         val current = _state.value.currentSession ?: return
         if (current.groupId != groupId) return
-        _state.update { it.copy(contextUsage = buildContextUsage(it.contextUsage?.toolTokens ?: 0)) }
+        refreshContextUsage()
     }
 
     /** 解散群聊：群下的对话一起删，不能留一堆没有主的会话。 */
@@ -4280,14 +4690,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 从顶栏面板直接换 Bot：人格、模型和会话列表一起换。 */
     fun switchBot(id: String) {
+        closeQuotePicker()
         val file = botStore.activate(id)
-        runJob?.cancel()
+        cancelConversationWork()
         com.qiqi.agent.life.AppState.activeBotId = id
         _state.update {
             it.copy(
                 bots = file.bots,
                 activeBotId = file.activeId,
                 activeGroupId = null,
+                input = "",
+                referencedConversations = emptyList(),
+                quote = null,
                 botSwitcherOpen = false,
             )
         }
@@ -4394,6 +4808,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 请求选头像图。由 Activity 监听到标志后拉起系统选择器。 */
     fun pickBotAvatar() {
         _state.update { it.copy(avatarPicking = true) }
+    }
+
+    /** 详情页 / 形象页直接换头像：不经过 Bot 编辑草稿，选完立即落盘。 */
+    fun pickBotAvatarFor(id: String) {
+        avatarTargetId = id
+        _state.update { it.copy(avatarPicking = true) }
+    }
+
+    private var avatarTargetId: String? = null
+
+    /** 选好图后缩图存进应用目录；有 [avatarTargetId] 时直接写回该 Bot。 */
+    fun setBotAvatarForPicked(uri: android.net.Uri): Boolean {
+        val target = avatarTargetId ?: return false
+        avatarTargetId = null
+        val context = getApplication<android.app.Application>()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                com.qiqi.agent.data.BotAvatars.save(context, target, uri)
+            }
+            if (saved == null) {
+                _state.update { it.copy(toast = "这张图片读不出来，换一张试试") }
+                return@launch
+            }
+            updateBot(target) { it.copy(avatarImage = saved) }
+        }
+        return true
     }
 
     fun cancelBotAvatarPicking() {
@@ -4511,6 +4951,436 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         id?.let { target -> _state.value.bots.firstOrNull { it.id == target } }
 
     fun openBotSettings(id: String) = push(Screen.BotSettings(id))
+
+    /** 顶栏点头像：有当前 Bot 就开它的详情，群聊或没有时不开。 */
+    fun openActiveBotProfile() {
+        val bot = _state.value.activeBot ?: return
+        // 换了 Bot 就从第一个页签开始，别把上一个 Bot 停在的页签带过来
+        _state.update {
+            if (it.botProfilePaneOwner == bot.id) it
+            else it.copy(botProfilePane = 0, botProfilePaneOwner = bot.id)
+        }
+        push(Screen.BotProfile(bot.id))
+    }
+
+    fun openBotLook(id: String) {
+        // 换了 Bot 就清空草稿，否则 A 写的形象描述会出现在 B 的输入框里
+        _state.update {
+            if (it.botLookOwner == id) it
+            else it.copy(botLookPrompt = "", botLookStyle = "", botLookOwner = id)
+        }
+        push(Screen.BotLook(id))
+    }
+
+    fun setBotProfilePane(pane: Int) = _state.update { it.copy(botProfilePane = pane) }
+
+    fun setBotLookPrompt(text: String) = _state.update { it.copy(botLookPrompt = text) }
+
+    fun setBotLookStyle(style: String) = _state.update { it.copy(botLookStyle = style) }
+
+    fun setBackupTab(tab: Int) = _state.update { it.copy(backupTab = tab) }
+
+    fun setMcpTab(tab: Int) = _state.update { it.copy(mcpTab = tab) }
+
+    fun setProviderEditTab(tab: Int) = _state.update { it.copy(providerEditTab = tab) }
+
+    fun setProviderModelTab(tab: Int) = _state.update { it.copy(providerModelTab = tab) }
+
+    fun setProviderModelListPosition(index: Int, offset: Int) = _state.update {
+        val firstVisibleIndex = index.coerceAtLeast(0)
+        val firstVisibleOffset = offset.coerceAtLeast(0)
+        if (it.providerModelListIndex == firstVisibleIndex && it.providerModelListOffset == firstVisibleOffset) it
+        else it.copy(providerModelListIndex = firstVisibleIndex, providerModelListOffset = firstVisibleOffset)
+    }
+
+    fun setProviderModelQuery(query: String) = _state.update { it.copy(providerModelQuery = query) }
+
+    fun setImDrafts(token: String, secret: String) =
+        _state.update { it.copy(imTokenDraft = token, imSecretDraft = secret) }
+
+    fun setCloudDrafts(email: String, password: String, code: String) =
+        _state.update { it.copy(cloudEmailDraft = email, cloudPasswordDraft = password, cloudCodeDraft = code) }
+
+    fun setSkillPasteDraft(text: String) = _state.update { it.copy(skillPasteDraft = text) }
+
+    fun setSkillPasteOpen(open: Boolean) = _state.update { it.copy(skillPasteOpen = open) }
+
+    fun setSkillGithubDraft(url: String) = _state.update { it.copy(skillGithubDraft = url) }
+
+    fun setSkillGithubOpen(open: Boolean) = _state.update { it.copy(skillGithubOpen = open) }
+
+    fun setMemoryAddText(text: String) = _state.update { it.copy(memoryAddText = text) }
+
+    fun setMemoryEditText(text: String) = _state.update { it.copy(memoryEditText = text) }
+
+    fun setTaskEditorDraft(draft: TaskEditorDraft?) = _state.update { it.copy(taskEditorDraft = draft) }
+
+    fun setBrowserUrlDraft(url: String) = _state.update { it.copy(browserUrlDraft = url) }
+
+    fun setEnvDrafts(key: String, value: String) =
+        _state.update { it.copy(envKeyDraft = key, envValueDraft = value) }
+
+    /** 聊天列表滚动位置：页面重建时靠它回到原处。 */
+    fun saveChatScroll(sessionId: String?, index: Int, offset: Int) {
+        _state.update {
+            if (it.chatScrollSessionId != sessionId) it
+            else it.copy(chatScrollIndex = index, chatScrollOffset = offset)
+        }
+    }
+
+    /** 进聊天页前先认下当前会话，让滚动位置归属于它。 */
+    fun adoptChatScrollSession(sessionId: String?) = _state.update {
+        if (it.chatScrollSessionId == sessionId) it
+        else it.copy(chatScrollIndex = 0, chatScrollOffset = 0, chatScrollSessionId = sessionId)
+    }
+
+    /** 记下某一轮过程是展开还是收起：聊天页被重建后靠它保持原样。 */
+    fun toggleTurnCollapsed(turnKey: String, collapsed: Boolean) = _state.update {
+        it.copy(collapsedTurns = it.collapsedTurns + (turnKey to collapsed))
+    }
+
+    private var faceAfterglowJob: Job? = null
+
+    /** 一轮结束后先笑/惊一下，几秒后自己回到待命。 */
+    private fun afterglow(failed: Boolean) {
+        val mood = if (failed) FaceMood.ERROR else FaceMood.HAPPY
+        faceAfterglowJob?.cancel()
+        _state.update { it.copy(faceAfterglow = mood) }
+        faceAfterglowJob = viewModelScope.launch {
+            delay(if (failed) 4_000L else 3_000L)
+            _state.update { current ->
+                if (current.faceAfterglow == mood) current.copy(faceAfterglow = null) else current
+            }
+        }
+    }
+
+    // ---------- 形象工作室 ----------
+
+    private fun faceEndpoint(): Pair<ProviderProfile, String>? {
+        val choices = FaceImageGen.imageModels(_state.value.providers.profiles)
+        val saved = choices.firstOrNull {
+            it.providerId == _state.value.faceProviderId && it.model == _state.value.faceModel
+        }
+        val active = choices.firstOrNull {
+            it.providerId == _state.value.effectiveProvider?.id
+        }
+        return (saved ?: active ?: choices.firstOrNull())?.let { choice ->
+            val provider = _state.value.providers.profiles.firstOrNull { it.id == choice.providerId }
+            provider?.let { it to choice.model }
+        }
+    }
+
+    fun selectFaceModel(option: FaceModelOption?) {
+        val context = getApplication<android.app.Application>()
+        if (option == null) {
+            FaceImageGen.clearSelection(context)
+            _state.update { it.copy(faceProviderId = null, faceModel = null) }
+            return
+        }
+        val valid = FaceImageGen.imageModels(_state.value.providers.profiles).any {
+            it.providerId == option.providerId && it.model == option.model
+        }
+        if (!valid) return
+        FaceImageGen.saveSelection(context, option.providerId, option.model)
+        _state.update { it.copy(faceProviderId = option.providerId, faceModel = option.model) }
+    }
+
+    fun dismissFaceMessage() = _state.update { it.copy(faceMessage = null) }
+
+    fun pickFaceClip(botId: String, mood: FaceMood? = null) {
+        _state.update { it.copy(faceClipPicking = true, faceClipBotId = botId, faceClipMood = mood) }
+    }
+
+    fun cancelFaceClipPicking() {
+        _state.update { it.copy(faceClipPicking = false) }
+    }
+
+    fun acceptFaceClip(uri: android.net.Uri) {
+        val snapshot = _state.value
+        val botId = snapshot.faceClipBotId ?: return
+        val mood = snapshot.faceClipMood?.toBotMood()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                com.qiqi.agent.data.BotFaces.stageClip(getApplication(), botId, mood, uri)
+            }
+            when (result) {
+                is com.qiqi.agent.data.BotFaces.ClipResult.Ready -> {
+                    snapshot.faceClipStage?.let(com.qiqi.agent.data.BotFaces::discardClip)
+                    _state.update { it.copy(faceClipPicking = false, faceClipStage = result.stage, faceClipMessage = null) }
+                }
+
+                is com.qiqi.agent.data.BotFaces.ClipResult.Rejected -> {
+                    val text = when (result.reason) {
+                        com.qiqi.agent.data.BotFaces.ClipError.FORMAT -> "请选 MP4 或 MOV 容器、H.264 编码的视频"
+                        com.qiqi.agent.data.BotFaces.ClipError.TOO_LONG -> "视频最长 15 秒"
+                        com.qiqi.agent.data.BotFaces.ClipError.TOO_LARGE -> "视频最大 30 MB"
+                    }
+                    _state.update { it.copy(faceClipPicking = false, faceClipMessage = text) }
+                }
+            }
+        }
+    }
+
+    fun confirmFaceClip() {
+        val state = _state.value
+        val stage = state.faceClipStage ?: return
+        val botId = state.faceClipBotId ?: return
+        val context = getApplication<android.app.Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { com.qiqi.agent.data.BotFaces.adoptClip(context, botId, stage) }
+            _state.update { it.copy(faceClipStage = null, faceClipMessage = null) }
+            updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+        }
+    }
+
+    fun discardFaceClip() {
+        val stage = _state.value.faceClipStage
+        if (stage != null) com.qiqi.agent.data.BotFaces.discardClip(stage)
+        _state.update { it.copy(faceClipStage = null) }
+    }
+
+    fun exportFaceGallery(botId: String) {
+        val target = bot(botId) ?: return
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            _state.update { it.copy(faceMessage = "相册批量保存需要 Android 10 或更新版本") }
+            return
+        }
+        _state.update { it.copy(faceMessage = "正在保存形象素材到相册…") }
+        viewModelScope.launch {
+            val result = runCatching {
+                com.qiqi.agent.data.BotFaces.exportToGallery(
+                    getApplication(), botId, target.name.ifBlank { "Bot" },
+                )
+            }
+            result.onSuccess { exported ->
+                _state.update {
+                    it.copy(faceMessage = if (exported.pictures + exported.videos == 0) {
+                        "还没有可保存的形象素材"
+                    } else {
+                        "已保存 ${exported.pictures} 张图片、${exported.videos} 段视频到 Pictures/七七/形象 与 Movies/七七/形象"
+                    })
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(faceMessage = "保存到相册失败：${error.message ?: "写入失败"}") }
+            }
+        }
+    }
+
+    private var faceMotionJob: Job? = null
+
+    fun generateFaceMotions(botId: String) {
+        if (_state.value.faceMotionBusy) return
+        val roles = _state.value.roles
+        val providerId = roles.videoProviderId
+        val model = roles.videoModel
+        val provider = _state.value.providers.profiles.firstOrNull { it.id == providerId }
+        if (provider == null || model.isNullOrBlank()) {
+            _state.update { it.copy(faceMessage = "先在模型角色里选择视频模型") }
+            return
+        }
+        val modelProfile = provider.modelProfiles.firstOrNull { it.name == model }
+        if (!FaceMotionGen.supports(provider) || modelProfile?.supportsImageToVideo != true) {
+            _state.update { it.copy(faceMessage = "形象动作视频仅支持已识别的百炼 DashScope Wan I2V 模型，请重新选择视频模型") }
+            return
+        }
+        val context = getApplication<android.app.Application>()
+        _state.update { it.copy(faceMessage = null, faceMotionBusy = true, faceMotionProgress = "准备首帧…") }
+        var succeeded = 0
+        val failed = mutableListOf<String>()
+        var cancelled = false
+        faceMotionJob = viewModelScope.launch {
+            try {
+                for (mood in com.qiqi.agent.data.BotMood.entries) {
+                    _state.update { it.copy(faceMotionProgress = "正在生成${mood.label}动作（${succeeded + failed.size + 1}/5）…") }
+                    val frame = withContext(Dispatchers.IO) {
+                        com.qiqi.agent.data.BotFaces.loadMood(context, botId, mood)
+                            ?: com.qiqi.agent.data.BotFaces.loadIdle(context, botId)
+                    }
+                    if (frame == null) {
+                        failed += mood.label
+                        continue
+                    }
+                    val result = runCatching {
+                        FaceMotionGen.imageToVideo(provider, model, frame, faceMotionPrompt(mood)) { progress ->
+                            val text = when (progress) {
+                                FaceMotionGen.Progress.Uploading -> "正在上传${mood.label}首帧…"
+                                FaceMotionGen.Progress.Submitted -> "${mood.label}视频任务已提交…"
+                                is FaceMotionGen.Progress.Running -> "正在生成${mood.label}动作… ${progress.elapsedSeconds} 秒"
+                                FaceMotionGen.Progress.Downloading -> "正在下载${mood.label}视频…"
+                            }
+                            _state.update { it.copy(faceMotionProgress = text) }
+                        }
+                    }.onFailure { error -> if (error is kotlinx.coroutines.CancellationException) throw error }
+                    result.onSuccess { bytes ->
+                        withContext(Dispatchers.IO) {
+                            com.qiqi.agent.data.BotFaces.saveMotionClip(context, botId, mood, bytes)
+                        }
+                        updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+                        succeeded++
+                    }.onFailure { error ->
+                        failed += mood.label
+                        _state.update { it.copy(faceMessage = "${mood.label}视频：${error.message ?: "生成失败"}") }
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+            } finally {
+                faceMotionJob = null
+                _state.update {
+                    it.copy(
+                        faceMotionBusy = false,
+                        faceMotionProgress = null,
+                        faceMessage = when {
+                            cancelled -> "已停止生成动作视频"
+                            failed.isEmpty() -> "已生成 $succeeded 段动作视频"
+                            else -> "完成 $succeeded 段；失败：${failed.joinToString("、")}"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelFaceMotions() {
+        faceMotionJob?.cancel()
+    }
+
+    private fun faceMotionPrompt(mood: com.qiqi.agent.data.BotMood): String {
+        val action = when (mood) {
+            com.qiqi.agent.data.BotMood.IDLE -> "The character stays in place and gently shakes its head left and right while its round body sways slightly, calm and friendly, like a mascot idle animation."
+            com.qiqi.agent.data.BotMood.WORKING -> "The character wears headphones and types on the small laptop, nodding slightly, focused and content."
+            com.qiqi.agent.data.BotMood.WAITING -> "The character holds a small glowing crystal ball and slowly turns it, peeking into it with curiosity."
+            com.qiqi.agent.data.BotMood.HAPPY -> "The character plays happily with a small golden five-pointed star, bouncing gently with joy."
+            com.qiqi.agent.data.BotMood.ERROR -> "The character looks flustered with a small sweat drop, then takes a breath and settles."
+        }
+        return "${action} Plain white background, static camera, no zoom, no cuts, soft even studio lighting, " +
+            "the exact same character and art style as the reference image throughout, nothing else appears, " +
+            "and the motion loops naturally with the character back in its starting pose at the end."
+    }
+
+    fun clearFaceClip(botId: String, mood: FaceMood? = null) {
+        val target = mood?.toBotMood()
+        com.qiqi.agent.data.BotFaces.clearClip(getApplication(), botId, target)
+        updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+    }
+
+    /** 按描述画四张候选图。已经画着时不重入。 */
+    fun drawFaceCandidates(botId: String) {
+        if (_state.value.faceDrawing) return
+        val description = _state.value.botLookPrompt.trim()
+        if (description.isEmpty()) {
+            _state.update { it.copy(faceMessage = "先描述一下想要什么形象") }
+            return
+        }
+        val (provider, model) = faceEndpoint() ?: run {
+            _state.update { it.copy(faceMessage = "还没有能画图的模型，先在供应商里配一个图像模型") }
+            return
+        }
+        val style = FaceStyle.byLabel(_state.value.botLookStyle)
+        _state.update {
+            it.copy(
+                faceDrawing = true,
+                faceMessage = null,
+                faceSlots = List(4) { FaceSlot.Loading },
+            )
+        }
+        viewModelScope.launch {
+            val context = getApplication<android.app.Application>()
+            try {
+                for (index in 0 until 4) {
+                    val prompt = faceCandidatePrompt(description, style, index)
+                    val result = runCatching {
+                        FaceImageGen.generate(provider, model, prompt)
+                    }
+                    result.onSuccess { bitmap ->
+                        withContext(Dispatchers.IO) {
+                            com.qiqi.agent.data.BotFaces.saveCandidate(context, botId, index, bitmap)
+                        }
+                        val shown = bitmap.asImageBitmap()
+                        _state.update { s ->
+                            s.copy(
+                                faceSlots = s.faceSlots.toMutableList().also { it[index] = FaceSlot.Ready(shown) },
+                            )
+                        }
+                    }.onFailure { error ->
+                        _state.update { s ->
+                            s.copy(
+                                faceSlots = s.faceSlots.toMutableList().also {
+                                    it[index] = FaceSlot.Failed(error.message ?: "画不出来")
+                                },
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _state.update { it.copy(faceDrawing = false) }
+            }
+        }
+    }
+
+    /** 选定第几张：它成为待命图，接着在后台把其他四个状态摆出来。 */
+    fun adoptFaceCandidate(botId: String, index: Int) {
+        val context = getApplication<android.app.Application>()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                com.qiqi.agent.data.BotFaces.adoptCandidate(context, botId, index)
+            }
+            if (!ok) {
+                _state.update { it.copy(faceMessage = "这张图读不出来，再选一张") }
+                return@launch
+            }
+            updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+            drawFaceMoods(botId)
+        }
+    }
+
+    /** 以已选的待命图为参考，把干活中 / 等你回复 / 搞定 / 出问题都画出来。 */
+    fun drawFaceMoods(botId: String) {
+        val (provider, model) = faceEndpoint() ?: return
+        val context = getApplication<android.app.Application>()
+        viewModelScope.launch {
+            val base = withContext(Dispatchers.IO) {
+                com.qiqi.agent.data.BotFaces.loadIdle(context, botId)
+            } ?: return@launch
+            val moods = listOf(FaceMood.WORKING, FaceMood.WAITING, FaceMood.HAPPY, FaceMood.ERROR)
+            _state.update { it.copy(faceMoodDone = 0, faceMoodTotal = moods.size) }
+            var done = 0
+            for (mood in moods) {
+                val result = runCatching {
+                    FaceImageGen.edit(provider, model, base, faceMoodPrompt(mood))
+                }
+                result.onSuccess { bitmap ->
+                    val target = mood.toBotMood()
+                    withContext(Dispatchers.IO) {
+                        com.qiqi.agent.data.BotFaces.saveMood(context, botId, target, bitmap)
+                    }
+                    updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+                }
+                done++
+                _state.update { it.copy(faceMoodDone = done) }
+            }
+            _state.update { it.copy(faceMoodDone = 0, faceMoodTotal = 0) }
+        }
+    }
+
+    /** 回到 emoji 头像，把画出来的形象与候选图都清掉。 */
+    fun resetFace(botId: String) {
+        val context = getApplication<android.app.Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                com.qiqi.agent.data.BotFaces.reset(context, botId)
+            }
+            _state.update { it.copy(faceSlots = List(4) { FaceSlot.Empty }) }
+            updateBot(botId) { it.copy(faceUpdatedAt = System.currentTimeMillis()) }
+        }
+    }
+
+    /** 详情页里改名：开已有的 Bot 编辑页，保存后回到详情。 */
+    fun openBotRename(id: String) = openBotEditor(id)
+
+    fun openBotProfileTasks(id: String) {
+        openTasks()
+    }
 
     fun openBotEvolve(id: String) {
         // 进化页要同时展示两份文档的现状，打开时现读，不拿缓存的旧值
@@ -4856,8 +5726,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      *
      * 图片按 0 算：data URL 的长度跟实际视觉 token 毫无关系，拿它估只会把数字带偏。
      */
-    private fun buildContextUsage(toolTokens: Int): ContextUsage {
-        val state = _state.value
+    private fun buildContextUsage(
+        toolTokens: Int,
+        state: ChatUiState = _state.value,
+        sourceHistory: List<Message> = history.toList(),
+    ): ContextUsage {
         val bot = state.activeBot
         val memory = botMemory(bot)
         val sections = SystemPrompt.sections(
@@ -4873,7 +5746,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             goal = state.goal,
         )
         val messages = trimHistory(
-            ContextCompress.apply(history, state.contextSummary, state.summaryUpTo),
+            ContextCompress.apply(sourceHistory, state.contextSummary, state.summaryUpTo),
             state.general.contextMessages,
         ).filterNot { it is Message.System }.sumOf { messageTokens(it) }
         return ContextUsage(
@@ -4891,6 +5764,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ),
             window = contextWindow(),
         )
+    }
+
+    private fun refreshContextUsage(toolTokens: Int = _state.value.contextUsage?.toolTokens ?: 0) {
+        val source = _state.value
+        val sourceHistory = history.toList()
+        contextUsageJob?.cancel()
+        contextUsageJob = viewModelScope.launch {
+            val usage = withContext(Dispatchers.IO) { buildContextUsage(toolTokens, source, sourceHistory) }
+            _state.update {
+                if (it.currentSessionId == source.currentSessionId && it.activeBotId == source.activeBotId &&
+                    it.activeGroupId == source.activeGroupId
+                ) it.copy(contextUsage = usage) else it
+            }
+        }
     }
 
     private fun messageTokens(message: Message): Int = when (message) {
@@ -5044,6 +5931,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(providers = updated) }
     }
 
+    private var providerFetchJob: Job? = null
+    private var providerTestJob: Job? = null
+    private var modelDetectJob: Job? = null
+
     /** 打开编辑面板：传 null 表示新增。 */
     fun startEditProvider(id: String? = null) {
         // 内置七站不允许改：地址与令牌由登录接口下发，改了下次登录也会被覆盖
@@ -5051,6 +5942,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(toast = "七站是内置供应商，登录账号后自动配置") }
             return
         }
+        providerFetchJob?.cancel()
+        providerTestJob?.cancel()
+        modelDetectJob?.cancel()
         val existing = id?.let { pid -> _state.value.providers.profiles.firstOrNull { it.id == pid } }
         val draft = if (existing != null) {
             ProviderDraft(
@@ -5074,15 +5968,39 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             ProviderDraft()
         }
-        _state.update { it.copy(draft = draft) }
+        _state.update {
+            it.copy(
+                draft = draft,
+                providerBaseline = draft.configuration(),
+                providerEditTab = 0,
+                providerModelTab = 0,
+                providerModelListIndex = 0,
+                providerModelListOffset = 0,
+                providerModelQuery = "",
+            )
+        }
     }
 
-    fun cancelEditProvider() = _state.update { it.copy(draft = null) }
+    fun cancelEditProvider() {
+        providerFetchJob?.cancel()
+        providerTestJob?.cancel()
+        modelDetectJob?.cancel()
+        _state.update {
+            it.copy(draft = null, providerBaseline = null, modelDraft = null, modelOriginal = null,
+                modelDetecting = false, modelDetectMessage = null, modelExtraBodyDraft = "")
+        }
+    }
 
-    /** 打开单模型编辑。改的是草稿里的那份，保存供应商时才落盘。 */
+    /** 打开单模型编辑，保存时与供应商配置一并落盘。 */
     fun editModel(name: String) {
         val model = _state.value.draft?.modelProfiles?.firstOrNull { it.name == name } ?: return
-        _state.update { it.copy(modelDraft = model) }
+        modelDetectJob?.cancel()
+        _state.update {
+            it.copy(modelDraft = model, modelOriginal = model, modelDetectMessage = null,
+                modelDetecting = false, providerModelTab = 0,
+                modelExtraBodyDraft = model.extraBody.entries.joinToString("\n") { entry -> "${entry.key}=${entry.value}" })
+        }
+        detectModelSettings()
     }
 
     /** 新建一个模型并直接打开编辑。同名已存在时只打开编辑。 */
@@ -5095,24 +6013,96 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             editModel(existing.name)
             return
         }
-        val model = com.qiqi.agent.provider.ModelProfile(id = trimmed, name = trimmed)
-        updateDraft { it.copy(modelProfiles = it.modelProfiles + model, selectedModel = it.selectedModel.ifBlank { trimmed }) }
-        _state.update { it.copy(modelDraft = model) }
-    }
-
-    /** 确认编辑：写回供应商草稿并关闭。 */
-    fun confirmModelEdit(model: com.qiqi.agent.provider.ModelProfile) {
-        updateDraft { draft ->
-            draft.copy(
-                modelProfiles = draft.modelProfiles.map { if (it.id == model.id) model else it },
-                selectedModel = draft.selectedModel.takeIf { it.isNotBlank() } ?: model.name,
-            )
+        val metadata = draft.availableModelDetails.firstOrNull { it.id == trimmed }
+            ?: com.qiqi.agent.provider.inferModelMetadata(trimmed)
+        val model = metadata.profile()
+        modelDetectJob?.cancel()
+        _state.update {
+            it.copy(modelDraft = model, modelOriginal = null, modelDetectMessage = null,
+                modelDetecting = false, providerModelTab = 0, modelExtraBodyDraft = "")
         }
-        _state.update { it.copy(modelDraft = null) }
+        if (draft.availableModelDetails.none { it.id == trimmed }) detectModelSettings()
     }
 
-    /** 取消编辑：丢弃改动，只关闭。 */
-    fun discardModelEdit() = _state.update { it.copy(modelDraft = null) }
+    fun updateModelDraft(model: com.qiqi.agent.provider.ModelProfile) =
+        _state.update { it.copy(modelDraft = model) }
+
+    fun setModelExtraBodyDraft(text: String) = _state.update {
+        it.copy(modelExtraBodyDraft = text, modelDraft = it.modelDraft?.copy(extraBody = parseModelExtraBody(text)))
+    }
+
+    fun confirmModelEdit(model: com.qiqi.agent.provider.ModelProfile) {
+        if (!isModelExtraBodyValid(_state.value.modelExtraBodyDraft)) {
+            _state.update { it.copy(modelDetectMessage = "自定义请求体请按每行 key=value 填写") }
+            return
+        }
+        if (model.name.isBlank()) {
+            _state.update { it.copy(modelDetectMessage = "请填写模型名称") }
+            return
+        }
+        val draft = _state.value.draft ?: return
+        if (draft.modelProfiles.any { it.id != model.id && it.name == model.name.trim() }) {
+            _state.update { it.copy(modelDetectMessage = "已经有同名模型，请修改名称") }
+            return
+        }
+        val normalized = model.copy(name = model.name.trim())
+        val updatedDraft = draft.withModel(
+            normalized.copy(extraBody = parseModelExtraBody(_state.value.modelExtraBodyDraft)),
+            _state.value.modelOriginal?.name,
+        )
+        if (persistProvider(updatedDraft, close = false)) {
+            modelDetectJob?.cancel()
+            _state.update {
+                it.copy(modelDraft = null, modelOriginal = null, modelDetectMessage = null,
+                    modelDetecting = false, modelExtraBodyDraft = "")
+            }
+        } else {
+            _state.update { it.copy(modelDetectMessage = it.draft?.fetchMessage) }
+        }
+    }
+
+    fun discardModelEdit() {
+        modelDetectJob?.cancel()
+        _state.update {
+            it.copy(modelDraft = null, modelOriginal = null, modelDetecting = false,
+                modelDetectMessage = null, modelExtraBodyDraft = "")
+        }
+    }
+
+    fun detectModelSettings() {
+        val snapshot = _state.value.modelDraft ?: return
+        val draft = _state.value.draft ?: return
+        val isNewModel = _state.value.modelOriginal == null
+        if (_state.value.modelDetecting) return
+        _state.update { it.copy(modelDetecting = true, modelDetectMessage = null) }
+        modelDetectJob = viewModelScope.launch {
+            val result = probe.fetchModels(draft.toProfile())
+            val remote = result.getOrNull()?.firstOrNull { it.id == snapshot.name || it.id == snapshot.id }
+            val inferred = com.qiqi.agent.provider.inferModelMetadata(snapshot.name)
+            val fallback = if (isNewModel) inferred else inferred.copy(capabilities = null)
+            val metadata = (remote ?: com.qiqi.agent.provider.ModelMetadata(snapshot.name)).merge(fallback)
+
+            _state.update { current ->
+                if (current.modelDraft?.id != snapshot.id || current.draft?.id != draft.id ||
+                    current.draft?.baseUrl != draft.baseUrl || current.draft?.protocolId != draft.protocolId
+                ) return@update current
+                if (current.modelDraft != snapshot) return@update current.copy(
+                    modelDetecting = false, modelDetectMessage = "表单已修改，请重新识别以免覆盖正在输入的内容",
+                )
+                current.copy(
+                    modelDraft = metadata.applyTo(snapshot),
+                    modelDetecting = false,
+                    modelDetectMessage = when {
+                        remote?.hasDetails == true -> "已读取接口模型信息；未返回的项目保留原值，可继续修改后保存"
+                        result.isFailure && inferred.hasDetails -> "接口信息获取失败，已按模型 ID 识别已知参数；上下文和输出上限未猜测"
+                        result.isFailure -> "获取模型信息失败，已保留原设置：${result.exceptionOrNull()?.message.orEmpty()}"
+                        inferred.hasDetails -> "接口未提供完整参数，已按模型 ID 识别已知参数；上下文和输出上限未猜测"
+                        else -> "接口未提供该模型的能力参数，已保留原设置"
+                    },
+                )
+            }
+        }
+    }
 
     fun updateDraft(transform: (ProviderDraft) -> ProviderDraft) {
         _state.update { state ->
@@ -5124,13 +6114,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 获取模型列表。 */
     fun fetchModels() {
         val draft = _state.value.draft ?: return
+        if (draft.fetching) return
         if (draft.baseUrl.isBlank()) {
             updateDraft { it.copy(fetchMessage = "请先填写接口地址", fetchOk = false) }
             return
         }
         updateDraft { it.copy(fetching = true, fetchMessage = null, testMessage = null) }
 
-        viewModelScope.launch {
+        providerFetchJob = viewModelScope.launch {
             val probeProfile = draft.toProfile()
             val result = probe.fetchModels(probeProfile)
             result.fold(
@@ -5138,7 +6129,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     updateDraft {
                         it.copy(
                             fetching = false,
-                            availableModels = models,
+                            availableModels = models.map { model -> model.id },
+                            availableModelDetails = models,
                             availableOpen = true,
                             fetchMessage = "获取到 ${models.size} 个模型",
                             fetchOk = true,
@@ -5161,6 +6153,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 测试连接：真的发一次最小对话。 */
     fun testConnection() {
         val draft = _state.value.draft ?: return
+        if (draft.testing) return
         if (draft.apiKey.isBlank()) {
             updateDraft { it.copy(testMessage = "请先填写 API Key", testOk = false) }
             return
@@ -5172,7 +6165,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         updateDraft { it.copy(testing = true, testMessage = null) }
 
-        viewModelScope.launch {
+        providerTestJob = viewModelScope.launch {
             when (val result = probe.testConnection(draft.toProfile(), model)) {
                 is ProbeResult.Success -> updateDraft {
                     it.copy(testing = false, testMessage = result.detail, testOk = true)
@@ -5185,16 +6178,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 保存供应商。若还没有选中项，顺手把它设为默认。 */
     fun saveProvider() {
         val draft = _state.value.draft ?: return
+        persistProvider(draft, close = false)
+    }
+
+    fun saveProviderAndClose() {
+        val draft = _state.value.draft ?: return
+        persistProvider(draft, close = true)
+    }
+
+    private fun persistProvider(draft: ProviderDraft, close: Boolean): Boolean {
         if (draft.name.isBlank()) {
             updateDraft { it.copy(fetchMessage = "请填写供应商名称", fetchOk = false) }
-            return
+            return false
         }
         if (draft.baseUrl.isBlank()) {
             updateDraft { it.copy(fetchMessage = "请填写接口地址", fetchOk = false) }
-            return
+            return false
         }
 
         val profile = draft.toProfile()
@@ -5214,8 +6215,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val updated = ProviderCatalogState(profiles = profiles, selection = finalSelection)
-        providerStore.save(updated)
-        _state.update { it.copy(providers = updated, draft = null) }
+        val result = runCatching { providerStore.save(updated) }
+        if (result.isFailure) {
+            updateDraft { it.copy(fetchMessage = "保存失败：" + result.exceptionOrNull()?.message.orEmpty(), fetchOk = false) }
+            return false
+        }
+        val savedDraft = draft.copy(id = profile.id, fetchMessage = "已保存", fetchOk = true)
+        if (close) {
+            providerFetchJob?.cancel()
+            providerTestJob?.cancel()
+            modelDetectJob?.cancel()
+        }
+        _state.update {
+            it.copy(
+                providers = updated,
+                draft = if (close) null else savedDraft,
+                providerBaseline = if (close) null else savedDraft.configuration(),
+                providerModelListIndex = if (close) 0 else it.providerModelListIndex,
+                providerModelListOffset = if (close) 0 else it.providerModelListOffset,
+                providerModelQuery = if (close) "" else it.providerModelQuery,
+                toast = "已保存",
+            )
+        }
+        return true
     }
 
     private fun ProviderDraft.toProfile(): ProviderProfile = ProviderProfile(
@@ -5254,11 +6276,39 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelRun() {
+        sendPreparation?.cancel()
+        runQueue.cancel()
         runJob?.cancel()
-        runJob = null
+        currentLoop?.abort()
         approvalChannel?.trySend(ApprovalDecision.DENY)
         handOverChannel?.trySend(false)
-        _state.update { it.copy(isRunning = false, pendingApproval = null, pendingHandOver = null) }
+        _state.update {
+            it.copy(isRunning = false, preparingSend = false, pendingApproval = null, pendingHandOver = null)
+        }
+    }
+
+    private fun launchTurn(block: suspend () -> Unit) {
+        runJob = runQueue.replace {
+            val job = currentCoroutineContext()[Job]
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(error = error.message ?: "发送失败") }
+            } finally {
+                withContext(NonCancellable) {
+                    currentLoop = null
+                    AgentForegroundService.stop(getApplication())
+                    floatingApproval.dismiss()
+                    if (runQueue.current === job) {
+                        _state.update {
+                            it.copy(isRunning = false, paused = false, pendingApproval = null, pendingHandOver = null)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -5268,33 +6318,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * 把旧轮跑完再处理，用户会盯着一个不想要的结果干等。
      */
     fun send() {
-        val text = _state.value.input.trim()
-        val pending = _state.value.attachments
-        // 只有图片、没有文字也能发：拍照后直接发是常见动作
-        if (text.isEmpty() && pending.isEmpty()) return
-        val quote = _state.value.quote
-        val conversationQuote = _state.value.conversationQuote
+        if (sendPreparation?.isActive == true) return
+        val source = _state.value
+        val sourceVersion = conversationVersion
+        val text = source.input.trim()
+        val pending = source.attachments
+        val quote = source.quote
+        val refs = ConversationReferences.active(text, source.referencedConversations)
+        if (text.isEmpty() && pending.isEmpty() && refs.isEmpty()) return
 
-        // 用户开口了：主动消息的递增链归零，下一条重新从最短间隔开始算
-        runCatching {
-            val botId = _state.value.activeBotId ?: return@runCatching
-            val store = com.qiqi.agent.data.ProactiveStore(
-                java.io.File(getApplication<Application>().filesDir, "proactive.json"),
-            )
-            store.save(
-                botId,
-                com.qiqi.agent.data.ProactivePlan.onUserReply(store.load(botId), System.currentTimeMillis()),
-            )
-        }
-
-        val group = _state.value.activeGroup
+        val group = source.activeGroup
         val target = if (group == null) chatTarget() else null
         if (group == null && target == null) {
             _state.update {
-                it.copy(
-                    error = "还没有可用的模型，请先添加供应商",
-                    stack = it.stack + Screen.Providers,
-                )
+                it.copy(error = "当前 Bot 没有可用模型。请检查 Bot 绑定的供应商、模型和 API Key。")
             }
             return
         }
@@ -5307,95 +6344,100 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val fileNote = pending
             .filterNot { it.isImage && it.dataUrl != null }
             .joinToString("\n") { "（附件：${it.name} → ${it.path}）" }
-        val body = listOf(text, fileNote).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val inputText = listOf(text, fileNote).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val body = ConversationReferences.displayText(inputText, refs)
         val quoteNote = quote?.let { "（引用${it.speaker}：${it.text.take(2000)}）" }
-        val conversationNote = conversationQuote?.let {
-            "（引用对话「${it.title}」的最近内容：\n${it.digest}）"
-        }
-        val modelBody = listOfNotNull(conversationNote, quoteNote, body.ifEmpty { null })
+        val refsNote = ConversationReferences.context(refs)
+        val modelBody = listOfNotNull(refsNote, quoteNote, body.ifEmpty { null })
             .joinToString("\n\n")
 
-        // 发之前先估一下这轮会不会装满：装满了上游会默默截掉最早的内容，
-        // 用户完全无感。宁可停下来问一句。
-        if (!skipContextGuard && _state.value.general.contextGuard) {
-            val usage = buildContextUsage(_state.value.contextUsage?.toolTokens ?: 0)
-            val incoming = estimateTokens(modelBody)
-            if (usage.window > 0 && usage.used + incoming > usage.window) {
+        val checkContext = !skipContextGuard && source.general.contextGuard
+        skipContextGuard = false
+        val sourceHistory = history.toList()
+        closeQuotePicker()
+        _state.update { it.copy(input = "", preparingSend = true, error = null) }
+
+        val preparation = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val job = currentCoroutineContext()[Job]
+            try {
+                val usage = if (checkContext) withContext(Dispatchers.IO) {
+                    buildContextUsage(source.contextUsage?.toolTokens ?: 0, source, sourceHistory)
+                } else null
+                val current = _state.value
+                if (conversationVersion != sourceVersion || current.currentSessionId != source.currentSessionId || current.activeBotId != source.activeBotId ||
+                    current.activeGroupId != source.activeGroupId
+                ) return@launch
+                val incoming = estimateTokens(modelBody)
+                if (usage != null && usage.window > 0 && usage.used + incoming > usage.window) {
+                    _state.update {
+                        it.copy(
+                            input = it.input.ifEmpty { source.input },
+                            contextGuard = ContextGuardInfo(usage.used + incoming, usage.window, modelBody),
+                        )
+                    }
+                    return@launch
+                }
+
+                val pendingIds = pending.map { it.id }.toSet()
+                val referenceIds = source.referencedConversations.map { it.sessionId }.toSet()
                 _state.update {
                     it.copy(
-                        contextGuard = ContextGuardInfo(
-                            used = usage.used + incoming,
-                            window = usage.window,
-                            message = modelBody,
+                        isRunning = true,
+                        error = null,
+                        paused = false,
+                        attachments = it.attachments.filterNot { attachment -> attachment.id in pendingIds },
+                        quote = it.quote.takeUnless { currentQuote -> currentQuote == quote },
+                        referencedConversations = it.referencedConversations.filterNot { ref -> ref.sessionId in referenceIds },
+                        quotePickerOpen = false,
+                        messages = it.messages + UiMessage(
+                            role = UiMessage.Role.USER,
+                            text = body,
+                            images = images,
+                            inputText = inputText.takeIf { refs.isNotEmpty() },
+                            conversationRefs = refs,
+                            quote = quote?.let { "${it.speaker}：${it.text}" }
+                                ?: refs.takeIf { r -> r.isNotEmpty() }?.joinToString("、") { "对话「${it.title}」" },
                         ),
                     )
                 }
-                return
-            }
-        }
-        skipContextGuard = false
-
-        _state.update {
-            it.copy(
-                input = "",
-                isRunning = true,
-                error = null,
-                paused = false,
-                attachments = emptyList(),
-                quote = null,
-                conversationQuote = null,
-                quotePickerOpen = false,
-                messages = it.messages + UiMessage(
-                    role = UiMessage.Role.USER,
-                    text = body,
-                    images = images,
-                    quote = quote?.let { "${it.speaker}：${it.text}" }
-                        ?: conversationQuote?.let { "对话「${it.title}」" },
-                ),
-            )
-        }
-        history += Message.User(
-            buildList {
-                if (modelBody.isNotEmpty()) add(ContentPart.Text(modelBody))
-                images.forEach { add(ContentPart.Image(it)) }
-            },
-        )
-
-        val sessionId = _state.value.currentSessionId
-
-        if (runJob?.isActive == true) {
-            // 告诉旧轮停下来，不把新消息塞进它的 steering 队列
-            pendingResend = modelBody
-            currentLoop?.abort()
-            runJob?.cancel()
-            runJob = null
-            return
-        }
-
-        runJob = viewModelScope.launch {
-            // 空白聊天不预先落盘：第一条消息发出去才建会话。临时对话永远不建。
-            val id = sessionId ?: if (_state.value.tempChat) {
-                null
-            } else {
-                sessionStore.create(
-                    botId = if (group != null) null else _state.value.activeBotId,
-                    groupId = group?.id,
-                )
-                    .also { created ->
-                        _state.update { state ->
-                            state.copy(
-                                currentSessionId = created.id,
-                                sessions = sessionStore.listSessions(),
-                            )
+                history += Message.User(buildList {
+                    if (modelBody.isNotEmpty()) add(ContentPart.Text(modelBody))
+                    images.forEach { add(ContentPart.Image(it)) }
+                })
+                currentLoop?.abort()
+                launchTurn {
+                    if (conversationVersion != sourceVersion) return@launchTurn
+                    source.activeBotId?.let { botId ->
+                        withContext(Dispatchers.IO) {
+                            val store = com.qiqi.agent.data.ProactiveStore(File(getApplication<Application>().filesDir, "proactive.json"))
+                            store.save(botId, com.qiqi.agent.data.ProactivePlan.onUserReply(store.load(botId), System.currentTimeMillis()))
                         }
-                    }.id
-            }
-            if (group != null) {
-                runGroupTurn(id, group, body)
-            } else {
-                runAgent(id, provider!!, model!!, bot)
+                    }
+                    val sessionId = _state.value.currentSessionId
+                    val id = sessionId ?: if (source.tempChat) null else {
+                        withContext(NonCancellable) {
+                            val created = sessionStore.create(botId = if (group == null) source.activeBotId else null, groupId = group?.id)
+                            val sessions = sessionStore.listSessions()
+                            if (conversationVersion == sourceVersion) {
+                                _state.update { it.copy(currentSessionId = created.id, sessions = sessions) }
+                            }
+                            created.id
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (group != null) runGroupTurn(id, group, ConversationReferences.removeMentions(inputText))
+                    else runAgent(id, provider!!, model!!, bot)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update { it.copy(input = it.input.ifEmpty { source.input }, error = error.message ?: "发送准备失败") }
+            } finally {
+                if (sendPreparation === job) _state.update { it.copy(preparingSend = false) }
             }
         }
+        sendPreparation = preparation
+        preparation.start()
     }
 
     /**
@@ -5437,29 +6479,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(groups = groups) }
         }
 
-        for ((index, speakerId2) in plan.speakers.withIndex()) {
-            if (!currentCoroutineContext().isActive || pendingResend != null) break
-            val speaker = members.firstOrNull { it.id == speakerId2 } ?: continue
-            val target = targetFor(speaker) ?: continue
-            runAgent(
-                sessionId = sessionId,
-                provider = target.first,
-                model = target.second,
-                bot = target.third,
-                speakerId = speaker.id,
-                finalize = index == plan.speakers.lastIndex,
-            )
-        }
-        _state.update { it.copy(isRunning = false) }
-
-        // 群里说到一半被新消息打断：那条消息已经进了历史，得让它有人回。
-        // 单聊的这段重跑写在 runAgent 的收尾里，群聊每个发言人都会跳过收尾，所以得自己接。
-        val next = pendingResend
-        pendingResend = null
-        if (next != null) {
-            val latest = _state.value.groups.firstOrNull { it.id == group.id } ?: group
-            _state.update { it.copy(isRunning = true, error = null) }
-            runGroupTurn(sessionId, latest, next)
+        val runVersion = conversationVersion
+        var needsPersist = false
+        try {
+            for ((index, speakerId2) in plan.speakers.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val speaker = members.firstOrNull { it.id == speakerId2 } ?: continue
+                val target = targetFor(speaker) ?: continue
+                needsPersist = index != plan.speakers.lastIndex
+                runAgent(
+                    sessionId = sessionId,
+                    provider = target.first,
+                    model = target.second,
+                    bot = target.third,
+                    speakerId = speaker.id,
+                    finalize = !needsPersist,
+                )
+            }
+        } finally {
+            if (needsPersist && sessionId != null && runVersion == conversationVersion) {
+                withContext(NonCancellable) { persist(sessionId) }
+            }
         }
     }
 
@@ -5483,12 +6523,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         /** 群里还有下一个人要发言时传 false：不收尾，只把本轮产出落进 history。 */
         finalize: Boolean = true,
     ) {
+        val runVersion = conversationVersion
+        val job = currentCoroutineContext()[Job]
         val client = ModelClientFactory.create(provider, model)
 
         // 设备工具只在用户允许且系统权限到位时才对模型可见。
         // 声明了却用不了的工具有害：模型会反复尝试并浪费轮次。
         val botOn: (String) -> Boolean = { key -> bot?.toolEnabled(key) ?: true }
-        val botMemory = botMemory(bot)
+        val botMemory = withContext(Dispatchers.IO) { botMemory(bot) }
         // 内置工具按 Bot 的开关拆分：文件与 shell 属于「工作区」，grep 属于「搜索工作区」，
         // web_fetch 属于「联网搜索」
         val builtinNames = buildSet {
@@ -5527,7 +6569,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (botOn(com.qiqi.agent.data.BotTools.SCHEDULE)) {
             // AI 自建的提醒默认投递回当前对话
-            registry = registry.mergeWith(ScheduleTools.registry(getApplication(), taskStore, sessionId))
+            registry = registry.mergeWith(ScheduleTools.registry(getApplication(), taskStore, sessionId, bot?.id))
         }
         if (botOn(com.qiqi.agent.data.BotTools.HISTORY)) {
             // 只给这只 Bot 自己的会话，别的 Bot 说过的话不该被它看见
@@ -5541,9 +6583,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.canControlDevice && botOn(com.qiqi.agent.data.BotTools.DEVICE)) {
             registry = registry.mergeWith(DeviceTools.registry(deviceController))
         }
-        // 病娇模式：使用时长与锁屏两个工具，只对开了这个开关的角色可见
-        if (bot?.yandereEnabled == true && com.qiqi.agent.data.GeneralStore(getApplication()).load().yandere) {
-            registry = registry.mergeWith(com.qiqi.agent.device.UsageTools.registry(getApplication()))
+        val yandereToolsEnabled =
+            bot?.yandereEnabled == true && _state.value.general.yandere
+        if ((botOn(com.qiqi.agent.data.BotTools.SCREEN_TIME) && _state.value.capabilities.usageAccessReady) ||
+            yandereToolsEnabled
+        ) {
+            registry = registry.mergeWith(
+                com.qiqi.agent.device.UsageTools.screenTimeRegistry(getApplication()),
+            )
+        }
+        if (yandereToolsEnabled) {
+            registry = registry.mergeWith(com.qiqi.agent.device.UsageTools.lockScreenRegistry())
         }
         if (botOn(com.qiqi.agent.data.BotTools.CALENDAR) && _state.value.capabilities.calendarReady) {
             registry = registry.mergeWith(CalendarTools.registry(getApplication()))
@@ -5579,24 +6629,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     memorizable = assessment.memorizable,
                 )
 
-                // 优先用悬浮窗：模型正在操作别的 App，弹 Activity 会把用户拽走。
-                // 没有悬浮窗权限时才退回 App 内对话框。
-                val floating = floatingApproval
-                if (floating != null && floating.canShow()) {
-                    withContext(Dispatchers.Main) {
-                        floating.show(request) { decision -> channel.trySend(decision) }
-                    }
-                } else {
-                    _state.update { it.copy(pendingApproval = request) }
-                }
-
-                val decision = channel.receive()
-                approvalChannel = null
-                if (floating != null) {
-                    withContext(Dispatchers.Main) { floating.dismiss() }
-                }
-                _state.update { it.copy(pendingApproval = null) }
-                return decision
+                return awaitToolApproval(
+                    responses = channel,
+                    showFloating = {
+                        withContext(Dispatchers.Main.immediate) {
+                            floatingApproval.show(request) { decision -> channel.trySend(decision) }
+                        }
+                    },
+                    showInline = { _state.update { it.copy(pendingApproval = request) } },
+                    dismiss = {
+                        withContext(Dispatchers.Main.immediate) { floatingApproval.dismiss() }
+                        if (approvalChannel === channel) approvalChannel = null
+                        _state.update { it.copy(pendingApproval = null) }
+                    },
+                )
             }
 
             override suspend fun awaitHandOver(call: com.qiqi.agent.core.model.ToolCall): Boolean {
@@ -5649,33 +6695,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         currentLoop = loop
 
-        // 系统提示放在历史最前面；每轮重建以反映最新的记忆与技能
-        history.removeAll { it is Message.System }
-        history.add(
-            0,
-            Message.System(
-                SystemPrompt.build(
+        val promptState = _state.value
+        val members = groupMemberLabels(speakerId)
+        val systemPrompt = withContext(Dispatchers.IO) {
+            SystemPrompt.build(
                     memory = botMemory ?: memoryStore,
                     memoryEnabled = botMemory != null,
                     skills = skillStore,
                     skillsEnabled = bot?.useGlobalSkills != false,
-                    capabilities = _state.value.capabilities,
-                    deviceControlEnabled = _state.value.deviceControlEnabled,
+                    capabilities = promptState.capabilities,
+                    deviceControlEnabled = promptState.deviceControlEnabled,
                     soul = botSoul(bot),
                     botPrompt = bot?.let { renderBotPrompt(it) },
-                    planMode = _state.value.planMode,
-                    goal = _state.value.goal,
-                    groupMembers = groupMemberLabels(speakerId),
+                    planMode = promptState.planMode,
+                    goal = promptState.goal,
+                    groupMembers = members,
                     engineMemory = engineMemoryBlock(),
-                )
-            ),
-        )
+            )
+        }
+        history.removeAll { it is Message.System }
+        history.add(0, Message.System(systemPrompt))
 
-        // 工具清单按 Bot 开关现拼，只有这里能算准，顺手把上下文占用刷一遍
-        val toolTokens = estimateTokens(
-            registry.specs.joinToString("\n") { "${it.name}\n${it.description}\n${it.parameters}" },
-        )
-        _state.update { it.copy(contextUsage = buildContextUsage(toolTokens)) }
+        val contextHistory = history.toList()
+        val usage = withContext(Dispatchers.IO) {
+            val toolTokens = estimateTokens(registry.specs.joinToString("\n") { "${it.name}\n${it.description}\n${it.parameters}" })
+            buildContextUsage(toolTokens, promptState, contextHistory)
+        }
+        _state.update { it.copy(contextUsage = usage) }
 
         _state.update {
             it.copy(
@@ -5746,7 +6792,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is LoopEvent.Failed -> _state.update { it.copy(error = event.message) }
                     is LoopEvent.Cancelled -> {
-                        if (pendingResend == null) _state.update { it.copy(error = "已取消") }
+                        if (!runQueue.hasReplacement(job) && runVersion == conversationVersion) {
+                            _state.update { it.copy(error = "已取消") }
+                        }
                     }
                     // 推理过程单独显示在助手气泡上方，不混进正文
                     is LoopEvent.ReasoningText -> appendReasoning(event.delta)
@@ -5757,11 +6805,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     else -> Unit
                 }
             }
+            val latestReply = _state.value.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT }
+            if (finalize && runVersion == conversationVersion && !runQueue.hasReplacement(job) &&
+                latestReply?.text.isNullOrBlank() && _state.value.error == null
+            ) {
+                _state.update {
+                    it.copy(error = "模型已结束请求，但没有返回内容。请检查模型可用性与接口配置后重试。")
+                }
+            }
         } catch (e: ModelException) {
-            _state.update { it.copy(error = e.message) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // 中止是用户主动发新消息引起的，不当成错误提示；其他取消仍然告知
-            if (pendingResend == null) _state.update { it.copy(error = "已取消") }
+            _state.update { it.copy(error = e.message ?: "模型请求失败") }
+        } catch (e: CancellationException) {
+            throw e
         } finally {
             // 第一件事就把本轮产出搬回 history：后面一旦挂起，协程已取消会直接抛出。
             val appended = working.drop(newFrom).map { message ->
@@ -5773,18 +6828,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             // 临时对话没有会话 id，只要用户没切走就还是同一个对话
-            val sameSession = sessionId?.let { _state.value.currentSessionId == it }
-                ?: (_state.value.currentSessionId == null)
+            val sameSession = runVersion == conversationVersion &&
+                (sessionId?.let { _state.value.currentSessionId == it } ?: (_state.value.currentSessionId == null))
             if (appended.isNotEmpty() && sameSession) {
                 history.addAll(historySize.coerceAtMost(history.size), appended)
             }
             currentLoop = null
-            // 群里还有人要发言：本轮收尾事项全部交给最后一个发言人做。
-            // 否则每人都停一次前台服务、都起一次标题、都念一遍，群聊会乱成一团。
-            if (!finalize) {
-                _state.update { it.copy(pendingApproval = null, pendingHandOver = null) }
-                return
-            }
+            if (finalize) withContext(NonCancellable) {
             runCatching { AgentForegroundService.stop(getApplication()) }
             // 用户已离开前台（去别的 App 看 Agent 干活）时，挂一个「结果已就绪」胶囊，
             // 点开即返回七七；仍停在聊天页则不弹，避免重复打扰。
@@ -5799,23 +6849,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 FluidCloudNotifier.hideReady(getApplication())
             }
-            withContext(Dispatchers.Main) { floatingApproval.dismiss() }
-            _state.update { it.copy(isRunning = false, paused = false, pendingApproval = null, pendingHandOver = null) }
+            floatingApproval.dismiss()
+            if (sameSession && !runQueue.hasReplacement(job)) {
+                val lastAssistant = working.lastOrNull {
+                    it is com.qiqi.agent.core.model.Message.Assistant
+                } as? com.qiqi.agent.core.model.Message.Assistant
+                val reply = lastAssistant?.parts
+                    ?.filterIsInstance<com.qiqi.agent.core.model.ContentPart.Text>()
+                    ?.joinToString("") { it.text }
+                    .orEmpty()
+                val failed = _state.value.error != null || reply.isBlank()
+                _state.update { it.copy(isRunning = false, paused = false, pendingApproval = null, pendingHandOver = null) }
+                afterglow(failed = failed)
+            }
             // 本轮可能建了或删了定时任务，列表与设置页的计数要跟着变
             refreshTasks()
             // 攒够轮数就让这个 Bot 自己沉淀一次人格
             val evolved = _state.value.activeBot
-            if (evolved != null && evolved.id == bot?.id) {
+            if (sameSession && evolved != null && evolved.id == bot?.id && job?.isActive == true) {
                 val bumped = evolved.copy(repliesSinceEvolve = evolved.repliesSinceEvolve + 1)
-                val file = botStore.upsert(bumped)
+                val file = withContext(Dispatchers.IO) { botStore.upsert(bumped) }
                 _state.update { it.copy(bots = file.bots) }
                 if (com.qiqi.agent.data.BotEvolve.due(bumped, System.currentTimeMillis())) {
                     viewModelScope.launch { evolveBot(bumped.id) }
                 }
             }
             // 起标题要请求模型，不能卡住收尾：新消息接手下一轮要等这里跑完
-            if (sessionId != null) {
-                viewModelScope.launch { generateTitle(sessionId) }
+            if (sameSession && sessionId != null) {
+                if (job?.isActive == true) viewModelScope.launch { generateTitle(sessionId) }
                 persist(sessionId)
                 // 跑完时用户已经离开聊天页，这一轮就算没看到
                 if (_state.value.current != Screen.Chat) {
@@ -5824,20 +6885,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            // 被新消息中止：现在接着跑新的一轮
-            val next = pendingResend
-            pendingResend = null
-            if (next != null) {
-                val target = chatTarget()
-                if (target != null) {
-                    val (provider, model, bot) = target
-                    _state.update { it.copy(isRunning = true, error = null) }
-                    runJob = viewModelScope.launch { runAgent(sessionId, provider, model, bot) }
-                    return
-                }
+            if (sameSession && job?.isActive == true && !runQueue.hasReplacement(job)) {
+                if (_state.value.voice.autoSpeak) speakLastAssistant()
+                maybeAutoCapture()
             }
-            if (_state.value.voice.autoSpeak) speakLastAssistant()
-            maybeAutoCapture()
+            }
         }
     }
 
@@ -6044,6 +7096,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reasoning = view.reasoning,
                 reasoningMs = view.reasoningMs,
                 quote = view.quote,
+                displayText = view.text.takeIf { view.conversationRefs.isNotEmpty() },
+                inputText = view.inputText,
+                conversationRefs = view.conversationRefs,
             )
         }
 

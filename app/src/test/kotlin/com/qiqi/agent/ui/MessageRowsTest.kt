@@ -260,4 +260,33 @@ class MessageRowsTest {
         assertEquals(listOf("time", "msg:u1", "header", "msg:a1"), keys)
     }
 
+    @Test
+    fun `底边索引零对应最新正文且时间签仍在轮头上方`() {
+        val rows = buildRows(
+            listOf(
+                message(UiMessage.Role.USER, "继续", at = 0, id = "u1"),
+                message(UiMessage.Role.TOOL, "读取", at = 1000, id = "t1"),
+                message(UiMessage.Role.ASSISTANT, "完成", at = 2000, id = "a1"),
+            ),
+        )
+        val bottomFirst = buildDisplay(rows, setOf("u1"), "u1", false) { true }.asReversed()
+        assertEquals(listOf("a1", "turn:u1", "u1", "time:0"), bottomFirst.map { it.key })
+    }
+
+    @Test
+    fun `反向列表展开过程后末条正文的底边索引不变`() {
+        val rows = buildRows(
+            listOf(
+                message(UiMessage.Role.USER, "继续", at = 0, id = "u1"),
+                message(UiMessage.Role.TOOL, "读取", at = 1000, id = "t1"),
+                message(UiMessage.Role.ASSISTANT, "完成", at = 2000, id = "a1"),
+            ),
+        )
+        val folded = buildDisplay(rows, setOf("u1"), "u1", false) { true }.asReversed()
+        val expanded = buildDisplay(rows, setOf("u1"), "u1", false) { false }.asReversed()
+        assertEquals("a1", folded.first().key)
+        assertEquals(folded.first().key, expanded.first().key)
+        assertEquals(listOf("a1", "t1", "turn:u1", "u1", "time:0"), expanded.map { it.key })
+    }
+
 }

@@ -28,8 +28,8 @@ android {
         applicationId = "com.qiqi.agent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 200
-        versionName = "1.13.24"
+        versionCode = 241
+        versionName = "1.13.65"
     }
 
     buildTypes {

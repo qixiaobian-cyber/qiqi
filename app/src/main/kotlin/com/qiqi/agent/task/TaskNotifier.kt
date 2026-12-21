@@ -42,7 +42,17 @@ object TaskNotifier {
     fun canNotify(context: Context): Boolean =
         NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-    fun post(context: Context, task: ScheduledTask, text: String, sessionId: String?) {
+    fun postDue(context: Context, task: ScheduledTask) {
+        post(context, task, task.noticeText(), task.sessionId, task.noticeHeading())
+    }
+
+    fun post(
+        context: Context,
+        task: ScheduledTask,
+        text: String,
+        sessionId: String?,
+        title: String = task.name,
+    ) {
         ensureChannel(context)
         if (!canNotify(context)) return
 
@@ -61,7 +71,7 @@ object TaskNotifier {
         val body = text.replace(Regex("\\s+"), " ").trim().take(200)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(task.name)
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

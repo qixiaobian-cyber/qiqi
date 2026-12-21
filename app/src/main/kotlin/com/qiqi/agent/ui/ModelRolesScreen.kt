@@ -51,11 +51,7 @@ internal fun roleModelLabel(
     return model
 }
 
-/**
- * 默认模型：按用途分工。
- *
- * 只有快速模型接入了调用点（会话标题、人格提炼），其余用途先保存配置。
- */
+/** 默认模型：按用途分工。 */
 @Composable
 fun ModelRolesScreen(
     roles: ModelRoles,
@@ -132,7 +128,7 @@ fun ModelRolesScreen(
 
             item {
                 Text(
-                    "快速模型用于会话标题与人格提炼；其余用途目前只保存配置，还没有接入调用。",
+                    "快速模型用于会话标题与人格提炼；生图模型用于形象候选图，视频模型用于形象动作视频，其余用途按各自开关使用。",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -152,7 +148,13 @@ fun ModelRolePickerScreen(
     onSelect: (String?, String?) -> Unit,
     onBack: () -> Unit,
 ) {
-    val profiles = providers.profiles.filter { it.modelProfiles.isNotEmpty() }
+    val profiles = providers.profiles.map { provider ->
+        provider.copy(
+            modelProfiles = provider.modelProfiles.filter { model ->
+                role.accepts(model) && (role != ModelRole.VIDEO || FaceMotionGen.supports(provider))
+            },
+        )
+    }.filter { it.modelProfiles.isNotEmpty() }
     val currentProvider = roles.providerId(role)
     val currentModel = roles.model(role)
 
@@ -227,7 +229,11 @@ fun ModelRolePickerScreen(
                     EmptyState(
                         icon = QiIcon.Bolt,
                         title = "还没有可用的模型",
-                        hint = "先去「模型服务」添加供应商并获取模型。",
+                        hint = when (role) {
+                            ModelRole.IMAGE -> "只有「输出模态」包含图片的模型会显示。请到模型服务获取或编辑模型设置并保存。"
+                            ModelRole.VIDEO -> "当前形象视频仅支持百炼 DashScope 的 Wan I2V 模型；请先获取 Wan 视频模型并保存。"
+                            else -> "请到模型服务获取模型，确认对应能力后保存。"
+                        },
                     )
                 }
             }

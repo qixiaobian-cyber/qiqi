@@ -19,6 +19,7 @@ enum class ProviderProtocol(val id: String, val label: String) {
 enum class ModelKind(val id: String, val label: String) {
     CHAT("chat", "聊天"),
     IMAGE("image", "图像"),
+    VIDEO("video", "视频"),
     EMBEDDING("embedding", "嵌入"),
     ;
 
@@ -31,6 +32,7 @@ enum class ModelKind(val id: String, val label: String) {
 enum class ModelModality(val id: String, val label: String) {
     TEXT("text", "文本"),
     IMAGE("image", "图片"),
+    VIDEO("video", "视频"),
     ;
 
     companion object {
@@ -84,6 +86,15 @@ data class ModelProfile(
     /** 能否读图。旧配置只有 vision 能力、没有模态，这里一并认。 */
     val acceptsImage: Boolean
         get() = ModelModality.IMAGE in inputModalities || ModelCapability.VISION in capabilities
+
+    val supportsImageGeneration: Boolean
+        get() = ModelModality.IMAGE in outputModalities
+
+    val supportsVideoGeneration: Boolean
+        get() = ModelModality.VIDEO in outputModalities
+
+    val supportsImageToVideo: Boolean
+        get() = supportsVideoGeneration && ModelModality.IMAGE in inputModalities
 }
 
 /**

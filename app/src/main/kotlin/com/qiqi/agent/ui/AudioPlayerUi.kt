@@ -56,7 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.ui.theme.AppRadius
-import com.qiqi.agent.ui.theme.liquidGlass
+import com.qiqi.agent.ui.theme.controlSurface
 
 /**
  * 播放页，按网易云的样式做。
@@ -401,7 +401,7 @@ fun AudioPlayerBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
-            .liquidGlass(corner = AppRadius.Medium, alpha = 0.9f, elevation = 8.dp),
+            .controlSurface(corner = AppRadius.Medium, alpha = 0.9f, elevation = 8.dp)
     ) {
         Column(
             modifier = Modifier

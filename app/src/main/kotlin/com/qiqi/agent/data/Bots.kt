@@ -23,6 +23,8 @@ data class Bot(
     val avatar: String = DEFAULT_AVATAR,
     /** 自选头像图片的绝对路径；有图时优先显示图，emoji 作为兑底。 */
     val avatarImage: String? = null,
+    /** 形象图/视频变化戳：供头像刷新磁盘里的状态图。 */
+    val faceUpdatedAt: Long = 0L,
     /** 这个 Bot 的主对话（会话 id）。它固定置顶、名字固定为「主对话」。 */
     val mainSessionId: String? = null,
     val providerId: String? = null,
@@ -136,6 +138,7 @@ object BotTools {
     const val BROWSER = "browser"
     const val SCHEDULE = "schedule"
     const val CALENDAR = "calendar"
+    const val SCREEN_TIME = "screen_time"
     const val WORKSPACE_SEARCH = "workspace_search"
     const val WORKSPACE = "workspace"
     const val HISTORY = "history"
@@ -153,6 +156,7 @@ object BotTools {
         Entry(BROWSER, "浏览器控制", "允许此 Bot 浏览和操作网页，使用浏览器中的登录状态。", true),
         Entry(SCHEDULE, "管理定时任务", "允许 AI 创建、查看、修改或删除定时任务", true),
         Entry(CALENDAR, "系统日历", "需先授予日历读写权限后才能启用", false),
+        Entry(SCREEN_TIME, "屏幕使用时间", "需先授予使用情况访问权限后才能启用", false),
         Entry(WORKSPACE_SEARCH, "搜索工作区", "允许 AI 检索当前 Bot 获准访问的工作区文件夹", true),
         Entry(WORKSPACE, "工作区", "允许 AI 访问工作区文件，并在工作区 Shell 中执行命令", true),
         Entry(HISTORY, "历史对话上下文", "允许 AI 搜索历史对话，并读取相关消息内容", true),
@@ -187,7 +191,21 @@ object BotEvolve {
     }
 }
 
-/** Bot 私有的记忆与 Soul：一个 Bot 一个目录，互不覆盖。 */
+/**
+ * Bot 形象的五种状态。
+ *
+ * 与 nanoMuse 同一套：待命、干活中、等你回复、搞定、出问题。
+ * 每种状态一张图（可选一段循环视频），靠它驱动头像的呼吸与动作。
+ */
+enum class BotMood(val id: String, val label: String) {
+    IDLE("idle", "待命"),
+    WORKING("working", "干活中"),
+    WAITING("waiting", "等你回复"),
+    HAPPY("happy", "搞定"),
+    ERROR("error", "出了点问题"),
+}
+
+/** Bot 私有目录：记忆、Soul、形象各状态图与视频。 */
 object BotFiles {
 
     fun dir(context: Context, botId: String): File =
@@ -196,6 +214,25 @@ object BotFiles {
     fun memory(context: Context, botId: String): File = File(dir(context, botId), "MEMORY.md")
 
     fun soul(context: Context, botId: String): File = File(dir(context, botId), "SOUL.md")
+
+    /** 某个状态的形象图；没单独画过时回退到 [face]。 */
+    fun moodImage(context: Context, botId: String, mood: BotMood): File =
+        File(dir(context, botId), "face/${mood.id}.png")
+
+    /** 某个状态的循环视频；没有时只用静态图。 */
+    fun moodClip(context: Context, botId: String, mood: BotMood): File =
+        File(dir(context, botId), "face/${mood.id}.mp4")
+
+    /** 某个状态视频的首帧海报。 */
+    fun moodPoster(context: Context, botId: String, mood: BotMood): File =
+        File(dir(context, botId), "face/${mood.id}-poster.png")
+
+    /** 自选视频（一条对所有状态生效），以及它的首帧海报。 */
+    fun ownClip(context: Context, botId: String): File =
+        File(dir(context, botId), "face/own-clip.mp4")
+
+    fun ownClipPoster(context: Context, botId: String): File =
+        File(dir(context, botId), "face/own-clip.png")
 
     fun delete(context: Context, botId: String) {
         File(context.filesDir, "bots/$botId").deleteRecursively()

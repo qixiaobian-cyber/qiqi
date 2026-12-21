@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -14,9 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -24,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,9 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -72,15 +78,17 @@ class PetOverlay(
     private var view: ComposeView? = null
     private var owner: Owner? = null
     private var params: WindowManager.LayoutParams? = null
+    private var focusable = false
 
     /** 单击小球：把屏幕上的字发出去；长按：自己打字。 */
-    fun show(onScreenTap: () -> Unit, onSend: (String) -> Unit) {
-        if (!canShow()) return
-        dismiss()
+    fun show(onScreenTap: () -> Unit, onSend: (String) -> Unit): Boolean {
+        if (!canShow() || !dismiss()) return false
 
         val lifecycleOwner = Owner()
+        lifecycleOwner.start()
         owner = lifecycleOwner
         val compose = ComposeView(context).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
@@ -92,6 +100,7 @@ class PetOverlay(
                         bubbles = bubbles,
                         onScreenTap = onScreenTap,
                         onSend = onSend,
+                        onTypingChanged = ::setTyping,
                         onClose = { bubbles.clear() },
                         onDrag = { dx, dy -> move(dx, dy) },
                     )
@@ -110,17 +119,37 @@ class PetOverlay(
                 WindowManager.LayoutParams.TYPE_PHONE
             },
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
             y = 320
+            width = WindowManager.LayoutParams.WRAP_CONTENT
+            height = WindowManager.LayoutParams.WRAP_CONTENT
         }
-        params = layout
 
-        runCatching { windowManager.addView(compose, layout) }
-        lifecycleOwner.start()
+        return try {
+            windowManager.addView(compose, layout)
+            params = layout
+            true
+        } catch (error: RuntimeException) {
+            android.util.Log.w("PetOverlay", "桌宠窗口显示失败", error)
+            try {
+                if (compose.isAttachedToWindow) windowManager.removeViewImmediate(compose)
+            } catch (removeError: RuntimeException) {
+                android.util.Log.w("PetOverlay", "添加失败后的窗口清理失败", removeError)
+                return false
+            }
+            compose.disposeComposition()
+            lifecycleOwner.destroy()
+            owner = null
+            view = null
+            params = null
+            false
+        }
     }
 
     fun addBubble(text: String, fromMe: Boolean) {
@@ -135,20 +164,55 @@ class PetOverlay(
             true
         }
 
-    fun dismiss() {
-        view?.let { runCatching { windowManager.removeView(it) } }
+    fun dismiss(): Boolean {
+        val current = view
+        if (current != null) {
+            try {
+                if (current.isAttachedToWindow) windowManager.removeViewImmediate(current)
+            } catch (error: RuntimeException) {
+                android.util.Log.w("PetOverlay", "桌宠窗口移除失败", error)
+                return false
+            }
+            current.disposeComposition()
+        }
         view = null
         owner?.destroy()
         owner = null
         params = null
+        focusable = false
+        return true
+    }
+
+    private fun setTyping(typing: Boolean) {
+        val current = view ?: return
+        val layout = params ?: return
+        val nextFocusable = typing
+        if (focusable == nextFocusable) return
+
+        val nextFlags = if (nextFocusable) {
+            layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        val previousFlags = layout.flags
+        try {
+            layout.flags = nextFlags
+            windowManager.updateViewLayout(current, layout)
+            focusable = nextFocusable
+        } catch (error: RuntimeException) {
+            layout.flags = previousFlags
+            android.util.Log.w("PetOverlay", "桌宠输入焦点切换失败", error)
+        }
     }
 
     private fun move(dx: Float, dy: Float) {
         val layout = params ?: return
-        val screen = context.resources.displayMetrics
-        layout.x = (layout.x + dx.toInt()).coerceIn(0, (screen.widthPixels - 60).coerceAtLeast(0))
-        layout.y = (layout.y + dy.toInt()).coerceIn(0, (screen.heightPixels - 60).coerceAtLeast(0))
+        val metrics = context.resources.displayMetrics
         val current = view ?: return
+        val width = current.width.takeIf { it > 0 } ?: (52 * metrics.density).toInt()
+        val height = current.height.takeIf { it > 0 } ?: (52 * metrics.density).toInt()
+        layout.x = (layout.x + dx.toInt()).coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
+        layout.y = (layout.y + dy.toInt()).coerceIn(0, (metrics.heightPixels - height).coerceAtLeast(0))
         runCatching { windowManager.updateViewLayout(current, layout) }
     }
 
@@ -187,14 +251,27 @@ private fun PetPanel(
     bubbles: List<PetBubble>,
     onScreenTap: () -> Unit,
     onSend: (String) -> Unit,
+    onTypingChanged: (Boolean) -> Unit,
     onClose: () -> Unit,
     onDrag: (Float, Float) -> Unit,
 ) {
     var typing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(typing) {
+        if (typing) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
 
     Column(
-        modifier = Modifier.width(230.dp),
+        modifier = Modifier
+            .widthIn(max = 230.dp)
+            .heightIn(max = 300.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         bubbles.takeLast(3).forEach { bubble ->
@@ -214,6 +291,7 @@ private fun PetPanel(
                     text = bubble.text,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
+                    maxLines = 3,
                     color = if (bubble.fromMe) {
                         MaterialTheme.colorScheme.onPrimary
                     } else {
@@ -229,7 +307,9 @@ private fun PetPanel(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(14.dp),
                 shadowElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 52.dp),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -240,7 +320,9 @@ private fun PetPanel(
                         onValueChange = { draft = it },
                         singleLine = true,
                         textStyle = TextStyle(fontSize = 12.sp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester),
                     )
                     Text(
                         "发送",
@@ -251,7 +333,10 @@ private fun PetPanel(
                                 val text = draft.trim()
                                 if (text.isNotEmpty()) onSend(text)
                                 draft = ""
+                                keyboard?.hide()
+                                focusManager.clearFocus(force = true)
                                 typing = false
+                                onTypingChanged(false)
                             }
                         },
                     )
@@ -272,7 +357,10 @@ private fun PetPanel(
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { onScreenTap() },
-                        onLongPress = { typing = true },
+                        onLongPress = {
+                            typing = true
+                            onTypingChanged(true)
+                        },
                     )
                 },
             contentAlignment = Alignment.Center,

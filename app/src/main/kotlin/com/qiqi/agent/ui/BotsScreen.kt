@@ -203,10 +203,10 @@ private fun BotRow(bot: Bot, active: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.size(56.dp),
             contentAlignment = Alignment.Center,
         ) {
-            BotAvatar(bot, 44.dp)
+            BotAvatar(bot, 56.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -301,7 +301,7 @@ fun BotEditorScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    BotAvatar(draft, 76.dp)
+                    BotAvatar(draft, 100.dp)
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = onPickImage) { Text("从相册选择", fontSize = 13.sp) }

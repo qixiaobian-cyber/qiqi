@@ -48,6 +48,10 @@ import com.qiqi.agent.ui.theme.cardBorderStroke
 @Composable
 fun EnvScreen(
     vars: List<EnvVar>,
+    newKey: String,
+    onNewKey: (String) -> Unit,
+    newValue: String,
+    onNewValue: (String) -> Unit,
     onSave: (List<EnvVar>) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -78,6 +82,8 @@ fun EnvScreen(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.align(Alignment.CenterEnd).clickable {
+                    onNewKey("")
+                    onNewValue("")
                     adding = true
                     error = null
                 },
@@ -162,6 +168,10 @@ fun EnvScreen(
 
     if (adding) {
         AddEnvDialog(
+            key = newKey,
+            onKey = onNewKey,
+            value = newValue,
+            onValue = onNewValue,
             onDismiss = { adding = false },
             onConfirm = { key, value ->
                 val nameError = EnvRules.checkName(key)
@@ -182,6 +192,8 @@ fun EnvScreen(
                 onSave(draft)
                 adding = false
                 error = null
+                onNewKey("")
+                onNewValue("")
             },
         )
     }
@@ -230,12 +242,13 @@ private fun EnvRow(item: EnvVar, onToggle: () -> Unit, onDelete: () -> Unit) {
 /** 添加对话框。两个输入框：变量名与值。 */
 @Composable
 private fun AddEnvDialog(
+    key: String,
+    onKey: (String) -> Unit,
+    value: String,
+    onValue: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
 ) {
-    var key by remember { mutableStateOf("") }
-    var value by remember { mutableStateOf("") }
-
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
@@ -250,9 +263,9 @@ private fun AddEnvDialog(
         title = { Text("新增环境变量") },
         text = {
             Column {
-                EnvField(label = "变量名", value = key, onChange = { key = it }, placeholder = "例如 API_KEY")
+                EnvField(label = "变量名", value = key, onChange = onKey, placeholder = "例如 API_KEY")
                 Spacer(Modifier.height(12.dp))
-                EnvField(label = "值", value = value, onChange = { value = it }, placeholder = "变量内容")
+                EnvField(label = "值", value = value, onChange = onValue, placeholder = "变量内容")
             }
         },
     )

@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.qiqi.agent.MainActivity
 import com.qiqi.agent.R
@@ -35,8 +37,14 @@ import kotlinx.coroutines.withContext
 class PetService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var overlay: PetOverlay? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val windows = PetWindowLifecycle<PetOverlay> { it.dismiss() }
+    private val imAgent by lazy { ImAgent(applicationContext) }
+    private var activeBot: Bot? = null
     private var botId: String? = null
+    private var requestSequence = 0L
+    private var windowGeneration = 0L
+    private var destroyed = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,50 +56,104 @@ class PetService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification("桌宠在陪着你"))
 
-        val id = intent?.getStringExtra(EXTRA_BOT_ID) ?: botId
-        val general = GeneralStore(this).load()
-        val bot = id?.let { botId -> BotStore(this).load().bots.firstOrNull { it.id == botId } }
-        if (bot == null || !bot.petEnabled || !general.desktopPet) {
-            stopSelf()
-            return START_NOT_STICKY
+        val id = intent?.getStringExtra(EXTRA_BOT_ID) ?: activeBot?.id ?: botId
+        val request = ++requestSequence
+        if (id != null && windows.currentIdentity != null && windows.currentIdentity != id) {
+            windowGeneration++
+            activeBot = null
+            PetBubbleRelay.handler = null
         }
-        botId = bot.id
 
-        if (overlay == null) {
-            val pet = PetOverlay(this, bot.name, bot.avatar)
-            if (!pet.canShow()) {
-                // 没有悬浮窗权限：直接退出，权限入口在设置里
-                stopSelf()
-                return START_NOT_STICKY
+        scope.launch {
+            val configuration = withContext(Dispatchers.IO) {
+                val general = GeneralStore(this@PetService).load()
+                val bot = id?.let { wanted ->
+                    BotStore(this@PetService).load().bots.firstOrNull { it.id == wanted }
+                }
+                general.desktopPet to bot
             }
-            pet.show(
-                onScreenTap = { askAboutScreen(bot) },
-                onSend = { text -> send(bot, text) },
-            )
-            overlay = pet
-            PetBubbleRelay.handler = { relayBotId, _, text ->
-                if (relayBotId == bot.id) pet.addBubble(text, fromMe = false)
+            withContext(Dispatchers.Main) {
+                if (destroyed || request != requestSequence) return@withContext
+                val (desktopPet, bot) = configuration
+                if (bot == null || !bot.petEnabled || !desktopPet) {
+                    stopPet(startId)
+                    return@withContext
+                }
+                showPet(bot, startId)
             }
         }
         return START_STICKY
     }
 
-    /** 单击：读屏 → 发给 Ta。读不到文字时给一句说明，不要静默失败。 */
-    private fun askAboutScreen(bot: Bot) {
-        val text = screenText()
-        if (text.isBlank()) {
-            overlay?.addBubble("（这个界面的文字读不到，可能被应用挡住了）", fromMe = false)
+    private fun showPet(bot: Bot, startId: Int) {
+        if (windows.currentIdentity != null && windows.currentIdentity != bot.id) {
+            windowGeneration++
+            activeBot = null
+            PetBubbleRelay.handler = null
+        }
+
+        val pet = windows.ensure(bot.id) {
+            val candidate = PetOverlay(this, bot.name, bot.avatar)
+            if (!candidate.canShow()) {
+                PetWindowLifecycle.Creation(candidate, ready = false)
+            } else {
+                PetWindowLifecycle.Creation(
+                    candidate,
+                    ready = candidate.show(
+                        onScreenTap = ::askAboutScreen,
+                        onSend = ::send,
+                    ),
+                )
+            }
+        }
+        if (pet == null) {
+            stopPet(startId)
             return
         }
-        send(bot, "（我在看这个屏幕：$text）")
+
+        activeBot = bot
+        botId = bot.id
+        PetBubbleRelay.handler = { relayBotId, _, text ->
+            mainHandler.post {
+                if (!destroyed && activeBot?.id == relayBotId) {
+                    windows.current?.addBubble(text, fromMe = false)
+                }
+            }
+        }
+    }
+
+    private fun stopPet(startId: Int) {
+        windowGeneration++
+        activeBot = null
+        PetBubbleRelay.handler = null
+        if (windows.clear()) stopSelf(startId)
+    }
+
+    /** 单击：读屏 → 发给 Ta。Accessibility 查询与模型处理均在后台执行。 */
+    private fun askAboutScreen() {
+        val bot = activeBot ?: return
+        val generation = windowGeneration
+        scope.launch {
+            val text = screenText()
+            withContext(Dispatchers.Main) {
+                if (!isCurrent(bot.id, generation)) return@withContext
+                if (text.isBlank()) {
+                    windows.current?.addBubble("（这个界面的文字读不到，可能被应用挡住了）", fromMe = false)
+                } else {
+                    send("（我在看这个屏幕：$text）")
+                }
+            }
+        }
     }
 
     private fun screenText(): String =
-        QiQiAccessibilityService.current()?.screenText().orEmpty().take(600)
+        QiQiAccessibilityService.current()?.screenText()?.take(600).orEmpty()
 
-    /** 发一句话给这个 Bot，回复进气泡。 */
-    private fun send(bot: Bot, text: String) {
-        overlay?.addBubble(text.take(240), fromMe = true)
+    /** 发一句话给当前 Bot，回复只允许回到发起时的那一代窗口。 */
+    private fun send(text: String) {
+        val bot = activeBot ?: return
+        val generation = windowGeneration
+        windows.current?.addBubble(text.take(240), fromMe = true)
         scope.launch {
             val incoming = ImIncoming(
                 channelId = "pet",
@@ -99,17 +161,25 @@ class PetService : Service() {
                 senderLabel = "桌宠",
                 text = text,
             )
-            val reply = ImAgent(applicationContext).handle(incoming, bot.id)
+            val reply = imAgent.handle(incoming, bot.id)
             withContext(Dispatchers.Main) {
-                overlay?.addBubble(reply.ifBlank { "（没说出话）" }, fromMe = false)
+                if (isCurrent(bot.id, generation)) {
+                    windows.current?.addBubble(reply.ifBlank { "（没说出话）" }, fromMe = false)
+                }
             }
         }
     }
 
+    private fun isCurrent(expectedBotId: String, generation: Long): Boolean =
+        !destroyed && generation == windowGeneration && activeBot?.id == expectedBotId
+
     override fun onDestroy() {
+        destroyed = true
+        requestSequence++
+        windowGeneration++
+        activeBot = null
         PetBubbleRelay.handler = null
-        overlay?.dismiss()
-        overlay = null
+        windows.clear()
         scope.cancel()
         super.onDestroy()
     }

@@ -22,11 +22,13 @@ import kotlinx.serialization.json.putJsonObject
 object UsageTools {
 
     fun registry(context: Context): ToolRegistry = ToolRegistry(
-        listOf(
-            ScreenTimeTool(context.applicationContext),
-            LockScreenTool(),
-        ),
+        listOf(ScreenTimeTool(context.applicationContext), LockScreenTool()),
     )
+
+    fun screenTimeRegistry(context: Context): ToolRegistry =
+        ToolRegistry(listOf(ScreenTimeTool(context.applicationContext)))
+
+    fun lockScreenRegistry(): ToolRegistry = ToolRegistry(listOf(LockScreenTool()))
 
     private fun emptySchema(): JsonObject = buildJsonObject {
         put("type", "object")

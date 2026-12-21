@@ -3,6 +3,7 @@ package com.qiqi.agent.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,15 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,13 +35,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qiqi.agent.ui.theme.AppGlass
+import com.qiqi.agent.ui.theme.AppRadius
+import com.qiqi.agent.ui.theme.LocalAppearance
+import com.qiqi.agent.ui.theme.ScrimNone
+import com.qiqi.agent.ui.theme.glassPane
 import kotlin.math.cos
 import kotlin.math.sin
-import com.qiqi.agent.ui.theme.AppElevation
-import com.qiqi.agent.ui.theme.AppRadius
-import com.qiqi.agent.ui.theme.ScrimNone
 
 /**
  * 顶栏的上下文圆环。
@@ -109,7 +111,7 @@ internal fun TempChatRing(active: Boolean) {
     }
 }
 
-/** 上下文窗口面板。右上角弹出，宽度接近满屏。 */
+/** 上下文窗口面板。靠右贴边、悬在输入栏上方，玻璃材质，与顶栏胶囊同一套。 */
 @Composable
 internal fun ContextSheet(
     usage: ContextUsage,
@@ -117,6 +119,8 @@ internal fun ContextSheet(
     summaryUpTo: Int,
     onCompress: () -> Unit,
     onDismiss: () -> Unit,
+    hazeState: dev.chrisbanes.haze.HazeState? = null,
+    bottomInset: Dp = 0.dp,
 ) {
     Box(
         modifier = Modifier
@@ -126,55 +130,79 @@ internal fun ContextSheet(
     ) {
         Column(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 64.dp, end = 16.dp)
-                .fillMaxWidth(0.93f)
-                .shadow(18.dp, RoundedCornerShape(AppRadius.XLarge), clip = false)
-                .clip(RoundedCornerShape(AppRadius.XLarge))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = bottomInset + 6.dp)
+                .fillMaxWidth(0.82f)
+                .then(
+                    if (LocalAppearance.current.glass && hazeState != null) {
+                        Modifier.glassPane(
+                            hazeState = hazeState,
+                            corner = AppRadius.Large,
+                            tintAlpha = AppGlass.AlphaMenu,
+                            elevation = 18.dp,
+                        )
+                    } else {
+                        Modifier
+                            .shadow(18.dp, RoundedCornerShape(AppRadius.Large), clip = false)
+                            .clip(RoundedCornerShape(AppRadius.Large))
+                            .background(MaterialTheme.colorScheme.surface)
+                    }
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {}
+                .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             Text(
                 text = "上下文窗口",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
                 Text(
-                    text = "${formatPercent(usage.percent)} 已用",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "${formatPercentShort(usage.percent)} 已用",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = "${formatTokenCount(usage.used)} / ${formatTokenCount(usage.window)}",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp),
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
             UsageBar(usage)
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
 
-            usage.segments.forEach { segment ->
-                UsageRow(
-                    color = Color(segment.kind.color),
-                    label = segment.kind.label,
-                    tokens = segment.tokens,
-                    percent = usage.percentOf(segment.tokens),
-                )
-            }
+            usage.segments
+                .filter { it.kind != ContextKind.BOT }
+                .forEach { segment ->
+                    UsageRow(
+                        color = Color(segment.kind.color),
+                        label = segment.kind.label,
+                        tokens = segment.tokens,
+                        percent = usage.percentOf(segment.tokens),
+                    )
+                }
+
+            Spacer(Modifier.height(2.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(2.dp))
+
             UsageRow(
                 color = Color(ContextUsage.RESERVE_COLOR),
                 label = "自动压缩预留",
@@ -189,7 +217,7 @@ internal fun ContextSheet(
             )
 
             if (summaryUpTo > 0) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "早前 $summaryUpTo 条消息已压成摘要，原文仍保留在会话里",
                     fontSize = 12.sp,
@@ -198,37 +226,34 @@ internal fun ContextSheet(
             }
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(4.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (compressing) MaterialTheme.colorScheme.surfaceVariant
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                    )
+                    .clickable(enabled = !compressing, onClick = onCompress),
+                contentAlignment = Alignment.Center,
             ) {
-                TextButton(onClick = onDismiss) {
-                    Text(
-                        text = "关闭",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(onClick = onCompress, enabled = !compressing) {
-                    Text(
-                        text = if (compressing) "压缩中…" else "压缩上下文",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (compressing) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                    )
-                }
+                Text(
+                    text = if (compressing) "压缩中…" else "压缩上下文",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (compressing) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }
 }
+
+/** 面板抬头用：整数百分比，不拖小数点。 */
+private fun formatPercentShort(percent: Float): String =
+    "${kotlin.math.round(percent).toInt()}%"
 
 /** 多色分段进度条。每段按 token 数分配宽度，总长恒为窗口大小。 */
 @Composable
@@ -236,8 +261,8 @@ private fun UsageBar(usage: ContextUsage) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(8.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
             .background(Color(ContextUsage.REMAINING_COLOR)),
     ) {
         usage.bars().filter { it.weight > 0 }.forEach { bar ->
@@ -256,7 +281,7 @@ private fun UsageRow(color: Color, label: String, tokens: Int, percent: Float) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
