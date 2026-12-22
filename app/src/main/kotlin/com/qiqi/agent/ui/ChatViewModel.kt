@@ -522,6 +522,8 @@ data class ChatUiState(
     val sandbox: SandboxState = SandboxState(),
     val sandboxInstalling: Boolean = false,
     val sandboxMessage: String? = null,
+    val nodeInstalling: Boolean = false,
+    val nodeMessage: String? = null,
     /** 自检报告，独立于安装提示，否则会被 describe() 覆盖。 */
     val sandboxDiagnosis: List<String> = emptyList(),
     val sandboxDiagnosing: Boolean = false,
@@ -1628,6 +1630,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 给沙箱装 Node，装完立刻跑一次 `node -v` 验证真的能用。 */
+    fun installSandboxNode() {
+        if (_state.value.nodeInstalling) return
+        _state.update { it.copy(nodeInstalling = true, nodeMessage = "准备中…") }
+        viewModelScope.launch {
+            val result = sandboxInstaller.installNode { stage, fraction ->
+                _state.update { it.copy(nodeMessage = "$stage ${(fraction * 100).toInt()}%") }
+            }
+            if (!result.ok) {
+                _state.update { it.copy(nodeInstalling = false, nodeMessage = result.message) }
+                return@launch
+            }
+            val probe = sandboxRunner.run("node -v && npm -v", timeoutSeconds = 60)
+            val version = probe.stdout.trim().lineSequence().firstOrNull().orEmpty()
+            _state.update {
+                it.copy(
+                    nodeInstalling = false,
+                    nodeMessage = if (probe.ok && version.isNotBlank()) {
+                        "已装好：node $version"
+                    } else {
+                        val detail = probe.stderr.ifBlank { probe.stdout }.trim().take(120)
+                        "已写入文件，但运行失败：${detail.ifBlank { result.message }}"
+                    },
+                )
+            }
+        }
+    }
+
     /** 运行沙箱自检，把逐层结果写进沙箱提示里。 */
     fun diagnoseSandbox() {
         if (_state.value.sandboxDiagnosing) return
@@ -2047,7 +2077,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
                 summaryWatermarkVersion = if (index < it.summaryUpTo) 0 else it.summaryWatermarkVersion,
                 error = null,
-                input = message.inputText ?: message.text,
                 referencedConversations = message.conversationRefs,
                 attachments = emptyList(),
                 isRunning = true,
@@ -2065,24 +2094,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             Message.User(modelParts)
         }
         if (replayUser != null) history += replayUser
-        // 界面上的这条已经在列表里了，直接跑下一轮；文本已回填输入框供再次编辑
+        // 界面上的这条已经在列表里了，直接跑下一轮；输入框保持原样，不重填正文
         val group = _state.value.activeGroup
         if (group != null) {
             val id = _state.value.currentSessionId
             launchTurn {
                 runGroupTurn(id, group, ConversationReferences.removeMentions(message.inputText ?: message.text))
             }
-            if (message.text.isBlank() && images.isNotEmpty()) {
-                _state.update { it.copy(input = "") }
-            }
             return
         }
         val target = chatTarget() ?: return
         val (provider, model, bot) = target
         launchTurn { runAgent(_state.value.currentSessionId, provider, model, bot) }
-        if (message.text.isBlank() && images.isNotEmpty()) {
-            _state.update { it.copy(input = "") }
-        }
     }
 
     /** 修改用户消息：填回输入框并截掉这条之后的对话，用户改完再发等于重发。 */

@@ -65,6 +65,7 @@ fun SettingsScreen(
     onBackgroundRun: () -> Unit,
     onOverlay: () -> Unit,
     onInstallSandbox: () -> Unit,
+    onInstallNode: () -> Unit,
     onDiagnoseSandbox: () -> Unit,
     onTasks: () -> Unit,
     onVoice: () -> Unit,
@@ -189,6 +190,17 @@ fun SettingsScreen(
                     onClick = onInstallSandbox,
                 )
                 if (state.sandbox.ready) {
+                    RowDivider()
+                    SettingsRow(
+                        icon = QiIcon.Bolt,
+                        title = "安装 Node",
+                        subtitle = when {
+                            state.nodeInstalling -> state.nodeMessage ?: "安装中…"
+                            state.nodeMessage != null -> state.nodeMessage
+                            else -> "给沙箱装 node / npm / npx，供 npx 安装技能"
+                        },
+                        onClick = onInstallNode,
+                    )
                     RowDivider()
                     SettingsRow(
                         icon = QiIcon.Shield,

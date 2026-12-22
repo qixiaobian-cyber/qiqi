@@ -112,6 +112,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import androidx.compose.ui.draw.blur
 import dev.chrisbanes.haze.hazeSource
+import android.content.Intent
 import android.os.SystemClock
 import com.qiqi.agent.ui.theme.AppElevation
 import com.qiqi.agent.ui.theme.AppGlass
@@ -338,6 +339,7 @@ private fun PageContent(
             onBackgroundRun = viewModel::openBackgroundRun,
             onOverlay = viewModel::openOverlaySettings,
             onInstallSandbox = viewModel::installSandbox,
+            onInstallNode = viewModel::installSandboxNode,
             onDiagnoseSandbox = viewModel::diagnoseSandbox,
             onTasks = viewModel::openTasks,
             onVoice = viewModel::openVoice,
@@ -1404,7 +1406,6 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 },
                 onClearGoal = viewModel::clearGoal,
                 onContext = viewModel::tapContextRing,
-                onPickModel = { modelSheetOpen = true },
             )
         }
 
@@ -2788,10 +2789,55 @@ internal fun buildRows(messages: List<UiMessage>): List<MessageRow> {
         index++
     }
 
+    // 一轮里工具行是跑到一半追加的，正文又回填到更早那条助手消息上，
+    // 直接按消息顺序渲染会让工具调用落在回复下面。这里按轮重排：
+    // 过程行（思考、工具）在前，带正文的回复在后，才符合「先做后说」的阅读顺序。
+    // 工具行在消息列表里追加在正文之后（正文回填到更早那条助手消息），
+    // 直接渲染会落在回复下面。这里把连续的工具块挪到它所属回复之前：
+    // 后面还有正文就插在那条正文前；没有就插到本轮最后一条正文前。
+    // 群聊里每段发言各自带工具，这样挪不会跨发言人。
+    val ordered = mutableListOf<MessageRow>()
+    var pendingTools = mutableListOf<MessageRow>()
+    fun flushBefore(anchor: MessageRow?) {
+        if (pendingTools.isEmpty()) return
+        val tools = pendingTools
+        pendingTools = mutableListOf()
+        if (anchor == null) {
+            ordered += tools
+            return
+        }
+        val index = ordered.indexOfFirst { it === anchor }
+        if (index >= 0) ordered.addAll(index, tools) else ordered += tools
+    }
+    rows.forEach { row ->
+        if (row.message.role == UiMessage.Role.TOOL) {
+            pendingTools += row
+            return@forEach
+        }
+        if (row.turnKey != pendingTools.firstOrNull()?.turnKey) {
+            // 换轮了：上一轮的工具挂到上一轮最后一条助手行前（含还在想的省略号）
+            val anchorTurn = pendingTools.firstOrNull()?.turnKey
+            val lastAssistant = ordered.lastOrNull {
+                it.turnKey == anchorTurn && it.message.role == UiMessage.Role.ASSISTANT
+            }
+            flushBefore(lastAssistant)
+        }
+        if (row.message.role == UiMessage.Role.ASSISTANT && row.message.text.isNotBlank()) {
+            flushBefore(row)
+        }
+        ordered += row
+    }
+    pendingTools.firstOrNull()?.let {
+        val lastAssistant = ordered.lastOrNull { row ->
+            row.turnKey == it.turnKey && row.message.role == UiMessage.Role.ASSISTANT
+        }
+        flushBefore(lastAssistant)
+    }
+
     val stepsByTurn = mutableMapOf<String, Int>()
-    rows.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
-    return rows.mapIndexed { i, row ->
-        val previous = rows.getOrNull(i - 1)?.message
+    ordered.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
+    return ordered.mapIndexed { i, row ->
+        val previous = ordered.getOrNull(i - 1)?.message
         row.copy(
             showAvatar = previous?.role != row.message.role,
             turnSteps = stepsByTurn[row.turnKey] ?: 0,
@@ -2879,6 +2925,11 @@ private fun MessageItem(
     var previewImage by remember { mutableStateOf<String?>(null) }
     previewImage?.let { data ->
         ImagePreviewDialog(dataUrl = data, onDismiss = { previewImage = null })
+    }
+    // 过程详情（思考、工具、搜索）用 BotHub 式底部弹层展示，不在行内展开
+    var processSheet by remember { mutableStateOf<ProcessSheetData?>(null) }
+    processSheet?.let { data ->
+        ProcessSheet(data = data, onDismiss = { processSheet = null })
     }
     when (message.role) {
         UiMessage.Role.USER -> {
@@ -2976,7 +3027,9 @@ private fun MessageItem(
 
         UiMessage.Role.TOOL -> {
             // 整组只由第一条渲染；后面的工具消息跳过
-            if (groupedTools.isNotEmpty()) ToolGroup(groupedTools)
+            if (groupedTools.isNotEmpty()) {
+                ToolGroup(groupedTools, onOpenTool = { processSheet = it })
+            }
         }
 
         else -> {
@@ -3017,6 +3070,12 @@ private fun MessageItem(
                             text = message.reasoning,
                             reasoningMs = message.reasoningMs,
                             streaming = message.text.isEmpty(),
+                            onOpen = {
+                                processSheet = ProcessSheetData.Reasoning(
+                                    text = message.reasoning,
+                                    ms = message.reasoningMs,
+                                )
+                            },
                         )
                         Spacer(Modifier.height(8.dp))
                     }
@@ -3771,7 +3830,7 @@ private fun ActionIcon(icon: QiIcon, onClick: () -> Unit) {
  * 同名连续调用会合并成一条并标次数——模型原地重试时最容易出现这种串。
  */
 @Composable
-private fun ToolGroup(tools: List<UiMessage>) {
+private fun ToolGroup(tools: List<UiMessage>, onOpenTool: (ProcessSheetData) -> Unit) {
     var expanded by remember(tools.firstOrNull()?.id) { mutableStateOf(false) }
     val merged = remember(tools) { mergeTools(tools) }
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3829,7 +3888,20 @@ private fun ToolGroup(tools: List<UiMessage>) {
         ) {
             Column(modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)) {
                 merged.forEachIndexed { index, (tool, count) ->
-                    ToolGroupRow(tool = tool, count = count, isLast = index == merged.lastIndex)
+                    ToolGroupRow(
+                        tool = tool,
+                        count = count,
+                        isLast = index == merged.lastIndex,
+                        onOpen = {
+                            onOpenTool(
+                                if (tool.toolName == com.qiqi.agent.data.BotTools.WEB_SEARCH) {
+                                    ProcessSheetData.Search(query = tool.argumentSummary, text = tool.text)
+                                } else {
+                                    ProcessSheetData.Tool(tool)
+                                },
+                            )
+                        },
+                    )
                 }
             }
         }
@@ -3867,8 +3939,7 @@ private fun mergeTools(tools: List<UiMessage>): List<Pair<UiMessage, Int>> {
 
 /** 组内单条调用：工具名 + 参数摘要，点开看完整输出。 */
 @Composable
-private fun ToolGroupRow(tool: UiMessage, count: Int, isLast: Boolean) {
-    var detailOpen by remember { mutableStateOf(false) }
+private fun ToolGroupRow(tool: UiMessage, count: Int, isLast: Boolean, onOpen: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -3876,7 +3947,7 @@ private fun ToolGroupRow(tool: UiMessage, count: Int, isLast: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(AppRadius.Small))
-                .clickable { detailOpen = !detailOpen }
+                .clickable(onClick = onOpen)
                 .padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -3901,13 +3972,8 @@ private fun ToolGroupRow(tool: UiMessage, count: Int, isLast: Boolean) {
                 Text("×$count", fontSize = 12.sp, color = ink)
             }
             Spacer(Modifier.width(4.dp))
-            QiIcon(
-                if (detailOpen) QiIcon.ChevronDown else QiIcon.ChevronRight,
-                size = 14.dp,
-                color = ink,
-            )
+            QiIcon(QiIcon.ChevronRight, size = 14.dp, color = ink)
         }
-        if (detailOpen) ToolDetail(tool)
         if (!isLast) Spacer(Modifier.height(2.dp))
     }
 }
@@ -3993,54 +4059,263 @@ private fun AttachmentCard(item: ChatAttachment, onOpenFile: (String) -> Unit) {
     }
 }
 
-/** 工具详情：命令与输出分开展示，都用等宽字体，方便看命令。 */
+/** 过程详情弹层的数据。思考、工具、搜索各一种展示。 */
+private sealed interface ProcessSheetData {
+    data class Reasoning(val text: String, val ms: Long) : ProcessSheetData
+    data class Tool(val tool: UiMessage) : ProcessSheetData
+    data class Search(val query: String, val text: String) : ProcessSheetData
+}
+
+/**
+ * 过程详情：BotHub 式底部弹层。
+ *
+ * 思考和工具输出动辄几千字，行内展开会把回复顶出屏幕；
+ * 底部弹层给足空间，看完即关，列表滚动位置也不受影响。
+ */
 @Composable
-private fun ToolDetail(tool: UiMessage) {
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(AppRadius.Small),
-        border = cardBorderStroke(),
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+private fun ProcessSheet(data: ProcessSheetData, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            val command = tool.argumentDetail
-            if (command.isNotBlank()) {
-                Text(
-                    text = "$ $command",
-                    fontSize = 12.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurface,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(onClick = onDismiss),
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .shadow(20.dp, RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large), clip = false)
+                    .clip(RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .navigationBarsPadding()
+                    .padding(top = 10.dp, bottom = 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
+                            RoundedCornerShape(50),
+                        ),
                 )
-                Spacer(Modifier.height(10.dp))
-            }
-            tool.image?.let { dataUrl ->
-                val bitmap = remember(dataUrl) { decodeDataUrl(dataUrl) }
-                if (bitmap != null) {
-                    var zoomShot by remember(dataUrl) { mutableStateOf(false) }
-                    if (zoomShot) {
-                        ImagePreviewDialog(dataUrl = dataUrl, onDismiss = { zoomShot = false })
+                Text(
+                    text = when (data) {
+                        is ProcessSheetData.Reasoning -> "思考过程"
+                        is ProcessSheetData.Tool -> data.tool.step.ifBlank {
+                            data.tool.toolName ?: "工具调用"
+                        }
+                        is ProcessSheetData.Search -> "已搜索 ${data.query}"
+                    },
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                ) {
+                    when (data) {
+                        is ProcessSheetData.Reasoning -> Text(
+                            text = data.text,
+                            fontSize = 14.sp,
+                            lineHeight = 23.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+
+                        is ProcessSheetData.Tool -> ToolDetailContent(data.tool)
+
+                        is ProcessSheetData.Search -> {
+                            val hits = remember(data.text) { parseSearchHits(data.text) }
+                            if (hits.isEmpty()) {
+                                Text(
+                                    text = data.text,
+                                    fontSize = 13.sp,
+                                    lineHeight = 20.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                hits.forEach { hit -> SearchResultRow(hit) }
+                            }
+                        }
                     }
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "截图",
-                        modifier = Modifier
-                            .widthIn(max = 240.dp)
-                            .clip(RoundedCornerShape(AppRadius.Small))
-                            .clickable { zoomShot = true }
-                            .padding(bottom = 8.dp),
-                        contentScale = ContentScale.FillWidth,
-                    )
+                    Spacer(Modifier.height(16.dp))
                 }
             }
+        }
+    }
+}
+
+/** 一条搜索结果，从 web_search 的文本输出解析出来。 */
+internal data class ParsedSearchHit(
+    val title: String,
+    val url: String,
+    val snippet: String,
+)
+
+/** web_search 输出格式固定为「N. 标题 / 缩进 URL / 缩进摘要」，按这个结构还原。 */
+internal fun parseSearchHits(text: String): List<ParsedSearchHit> {
+    val hits = mutableListOf<ParsedSearchHit>()
+    var title = ""
+    var url = ""
+    val snippet = StringBuilder()
+    fun flush() {
+        if (title.isNotBlank() || url.isNotBlank() || snippet.isNotBlank()) {
+            hits += ParsedSearchHit(title.trim(), url.trim(), snippet.toString().trim())
+        }
+        title = ""; url = ""; snippet.setLength(0)
+    }
+    text.lineSequence().forEach { raw ->
+        val line = raw.trimEnd()
+        val trimmed = line.trim()
+        val numbered = Regex("""^(\d+)\.\s+(.*)$""").matchEntire(trimmed)
+        when {
+            numbered != null -> {
+                flush()
+                title = numbered.groupValues[2].trim()
+            }
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> url = trimmed
+            trimmed.startsWith("需要细节就用") || trimmed.startsWith("搜索到 ") -> Unit
+            trimmed.isNotBlank() && title.isNotEmpty() -> {
+                if (snippet.isNotEmpty()) snippet.append('\n')
+                snippet.append(trimmed)
+            }
+        }
+    }
+    flush()
+    return hits
+}
+
+@Composable
+private fun SearchResultRow(hit: ParsedSearchHit) {
+    val context = LocalContext.current
+    val host = remember(hit.url) {
+        runCatching { java.net.URI(hit.url).host }.getOrNull() ?: hit.url
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(AppRadius.Medium),
+        border = cardBorderStroke(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .clickable(enabled = hit.url.isNotBlank()) {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(hit.url)))
+                }
+            },
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Text(
-                text = tool.text.ifBlank { "（无输出）" },
+                text = host,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = hit.title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (hit.snippet.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = hit.snippet,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 工具详情：命令与输出分开展示，都用等宽字体，方便看命令。 */
+@Composable
+private fun ToolDetailContent(tool: UiMessage) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(AppRadius.Medium),
+        border = cardBorderStroke(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "输出",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.clickable {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(tool.text))
+                },
+            ) {
+                Text(
+                    text = "复制",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        val command = tool.argumentDetail
+        if (command.isNotBlank()) {
+            Text(
+                text = "$ $command",
                 fontSize = 12.sp,
                 lineHeight = 19.sp,
                 fontFamily = FontFamily.Monospace,
-                color = if (tool.isError) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurface,
             )
+            Spacer(Modifier.height(10.dp))
+        }
+        tool.image?.let { dataUrl ->
+            val bitmap = remember(dataUrl) { decodeDataUrl(dataUrl) }
+            if (bitmap != null) {
+                var zoomShot by remember(dataUrl) { mutableStateOf(false) }
+                if (zoomShot) {
+                    ImagePreviewDialog(dataUrl = dataUrl, onDismiss = { zoomShot = false })
+                }
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "截图",
+                    modifier = Modifier
+                        .widthIn(max = 240.dp)
+                        .clip(RoundedCornerShape(AppRadius.Small))
+                        .clickable { zoomShot = true }
+                        .padding(bottom = 8.dp),
+                    contentScale = ContentScale.FillWidth,
+                )
+            }
+        }
+        Text(
+            text = tool.text.ifBlank { "（无输出）" },
+            fontSize = 12.sp,
+            lineHeight = 19.sp,
+            fontFamily = FontFamily.Monospace,
+            color = if (tool.isError) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         }
     }
 }
@@ -4051,52 +4326,29 @@ private fun ToolDetail(tool: UiMessage) {
  * 思考往往比正文长好几倍，展开时会把正文顶出屏幕，所以默认折叠。
  */
 @Composable
-private fun ReasoningBlock(text: String, reasoningMs: Long, streaming: Boolean) {
-    var expanded by remember { mutableStateOf(false) }
+private fun ReasoningBlock(text: String, reasoningMs: Long, streaming: Boolean, onOpen: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppRadius.Small))
+            .clickable(enabled = !streaming, onClick = onOpen)
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.Small))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            QiIcon(QiIcon.Sparkle, size = 15.dp, color = ink)
-            Spacer(Modifier.width(9.dp))
-            Text(
-                text = when {
-                    streaming -> "思考中…"
-                    reasoningMs >= 100 -> "思考完成（耗时 ${"%.1f".format(reasoningMs / 1000.0)} 秒）"
-                    else -> "思考完成"
-                },
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            QiIcon(
-                if (expanded) QiIcon.ChevronDown else QiIcon.ChevronRight,
-                size = 15.dp,
-                color = ink,
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
-            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
-        ) {
-            Text(
-                text = text,
-                fontSize = 13.sp,
-                lineHeight = 21.sp,
-                color = ink,
-                modifier = Modifier.padding(start = 24.dp, bottom = 6.dp),
-            )
-        }
+        QiIcon(QiIcon.Sparkle, size = 15.dp, color = ink)
+        Spacer(Modifier.width(9.dp))
+        Text(
+            text = when {
+                streaming -> "思考中…"
+                reasoningMs >= 100 -> "思考完成（耗时 ${"%.1f".format(reasoningMs / 1000.0)} 秒）"
+                else -> "思考完成"
+            },
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        QiIcon(QiIcon.ChevronRight, size = 15.dp, color = ink)
     }
 }
 
@@ -4275,7 +4527,6 @@ private fun Composer(
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
     onContext: () -> Unit,
-    onPickModel: () -> Unit,
 ) {
     // 输入框自己持有一份 TextFieldState。旧的两个回调式重载（String / TextFieldValue）
     // 由 IME 拥有 composition，发送后外部清空时，输入法会把未上屏的组词再提交一遍，
@@ -4366,27 +4617,6 @@ private fun Composer(
                 .solidPanel(corner = AppRadius.XLarge, elevation = 6.dp)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
-                // 当前模型：点开就是模型选择面板。不显示的话根本不知道在跟哪个模型说话
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AppRadius.Small))
-                        .clickable(onClick = onPickModel)
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QiIcon(QiIcon.Sparkle, size = 12.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = state.modelLabel,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    QiIcon(QiIcon.ChevronDown, size = 12.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 ComposerChips(
                     state = state,
                     onRemoveAttachment = onRemoveAttachment,

@@ -85,6 +85,50 @@ class SandboxInstaller(private val layout: SandboxLayout) {
             InstallResult(true, "Alpine ${state.rootfsVersion} 已就绪")
         }
 
+    /**
+     * 给沙箱装 Node（node / npm / npx）。
+     *
+     * 不走 apk：proot 下没有 fake root，`apk add` 会 Permission denied，
+     * 所以直接把 Alpine 的 apk 解出来——apk 内部就是「控制段 + 数据段」两段 gzip。
+     *
+     * 版本组合在 arm64 上实测可用：node 20.15.1 / npm 10.9.1。
+     * 只装 rootfs 里没有的依赖，已有的 musl / libcrypto3 / zlib 不动。
+     */
+    suspend fun installNode(progress: Progress = Progress { _, _ -> }): InstallResult =
+        withContext(Dispatchers.IO) {
+            layout.ensureDirs()
+            if (!layout.state().ready) {
+                return@withContext InstallResult(false, "先装 Alpine 沙箱，再装 Node")
+            }
+            val cache = File(layout.base, "apk").apply { mkdirs() }
+            NODE_PACKAGES.forEachIndexed { index, (file, urls) ->
+                progress.onProgress("下载 Node 组件", 0.02f + index.toFloat() / NODE_PACKAGES.size * 0.92f)
+                val apk = File(cache, file)
+                if (!apk.isFile || apk.length() == 0L) {
+                    var ok = false
+                    var last: Throwable? = null
+                    for (url in urls) {
+                        val result = runCatching { download(url, apk) {} }
+                        if (result.isSuccess && apk.length() > 0) {
+                            ok = true
+                            break
+                        }
+                        last = result.exceptionOrNull()
+                        apk.delete()
+                    }
+                    if (!ok) return@withContext InstallResult(false, "下载 $file 失败：${last?.message}")
+                }
+                val extracted = runCatching { extractApk(apk, layout.rootfs) }
+                if (extracted.isFailure) {
+                    return@withContext InstallResult(false, "解压 $file 失败：${extracted.exceptionOrNull()?.message}")
+                }
+            }
+            val node = File(layout.rootfs, "usr/bin/node")
+            if (!node.isFile) return@withContext InstallResult(false, "装完后没找到 /usr/bin/node")
+            progress.onProgress("完成", 1f)
+            InstallResult(true, "Node 已装好，沙箱终端里可直接用 node / npm / npx")
+        }
+
     /** 下载到文件，带进度。 */
     private fun download(url: String, target: File, onProgress: (Float) -> Unit) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -126,48 +170,117 @@ class SandboxInstaller(private val layout: SandboxLayout) {
      */
     private fun extract(archive: File, target: File, onProgress: (Float) -> Unit = {}) {
         target.mkdirs()
-        val root = target.canonicalFile
-        var count = 0
         GzipCompressorInputStream(archive.inputStream().buffered()).use { gzip ->
             TarArchiveInputStream(gzip).use { tar ->
-                while (true) {
-                    val entry = tar.nextEntry as? TarArchiveEntry ?: break
+                extractTarStream(tar, target) { count ->
                     // 按条目数估算进度：Alpine minirootfs 约 550 项
-                    if (++count % 20 == 0) onProgress((count / 550f).coerceIn(0f, 0.99f))
-                    val out = File(root, entry.name).canonicalFile
-                    // 防越界：压缩包不能写到 rootfs 之外
-                    if (!out.path.startsWith(root.path)) {
-                        throw SecurityException("压缩包包含越界路径：${entry.name}")
-                    }
-                    when {
-                        entry.isDirectory -> out.mkdirs()
-
-                        entry.isSymbolicLink -> {
-                            out.parentFile?.mkdirs()
-                            // 先删掉可能存在的旧文件，否则创建符号链接会失败
-                            out.delete()
-                            java.nio.file.Files.createSymbolicLink(
-                                out.toPath(),
-                                java.nio.file.Paths.get(entry.linkName),
-                            )
-                        }
-
-                        entry.isLink -> {
-                            out.parentFile?.mkdirs()
-                            val source = File(root, entry.linkName)
-                            out.delete()
-                            java.nio.file.Files.createLink(out.toPath(), source.toPath())
-                        }
-
-                        else -> {
-                            out.parentFile?.mkdirs()
-                            out.outputStream().buffered().use { tar.copyTo(it) }
-                            applyMode(out, entry.mode)
-                        }
-                    }
+                    if (count % 20 == 0) onProgress((count / 550f).coerceIn(0f, 0.99f))
                 }
             }
         }
+    }
+
+    /** 把一个 apk（两段 gzip）里的数据段解到 target。 */
+    private fun extractApk(apk: File, target: File) {
+        target.mkdirs()
+        gzipMembers(apk.readBytes()).forEach { member ->
+            // 数据段才是 tar：tar 头里偏移 257 处是 "ustar"
+            if (member.size <= 512 || String(member, 257, 5, Charsets.US_ASCII) != "ustar") return@forEach
+            TarArchiveInputStream(java.io.ByteArrayInputStream(member)).use { tar ->
+                extractTarStream(tar, target) {}
+            }
+        }
+    }
+
+    private fun extractTarStream(tar: TarArchiveInputStream, target: File, onEntry: (Int) -> Unit) {
+        val root = target.canonicalFile
+        var count = 0
+        while (true) {
+            val entry = tar.nextEntry as? TarArchiveEntry ?: break
+            onEntry(++count)
+            val out = File(root, entry.name).canonicalFile
+            // 防越界：压缩包不能写到 rootfs 之外
+            if (!out.path.startsWith(root.path)) {
+                throw SecurityException("压缩包包含越界路径：${entry.name}")
+            }
+            when {
+                entry.isDirectory -> out.mkdirs()
+
+                entry.isSymbolicLink -> {
+                    out.parentFile?.mkdirs()
+                    // 先删掉可能存在的旧文件，否则创建符号链接会失败
+                    out.delete()
+                    runCatching {
+                        java.nio.file.Files.createSymbolicLink(
+                            out.toPath(),
+                            java.nio.file.Paths.get(entry.linkName),
+                        )
+                    }
+                }
+
+                entry.isLink -> {
+                    out.parentFile?.mkdirs()
+                    val source = File(root, entry.linkName)
+                    out.delete()
+                    runCatching { java.nio.file.Files.createLink(out.toPath(), source.toPath()) }
+                }
+
+                else -> {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().buffered().use { tar.copyTo(it) }
+                    applyMode(out, entry.mode)
+                }
+            }
+        }
+    }
+
+    /**
+     * 拆出 gzip 的每一段。
+     *
+     * apk 是「gzip(控制段) + gzip(数据段)」拼起来的，Java 的 GZIPInputStream 会把
+     * 多段当成一个流读掉，所以这里自己解析 gzip 头，按段 inflate。
+     */
+    internal fun gzipMembers(data: ByteArray): List<ByteArray> {
+        val members = mutableListOf<ByteArray>()
+        var offset = 0
+        while (offset + 18 <= data.size &&
+            data[offset] == 0x1f.toByte() && data[offset + 1] == 0x8b.toByte()
+        ) {
+            var cursor = offset + 10
+            val flags = data[offset + 3].toInt() and 0xff
+            if (flags and 0x04 != 0) {
+                val xlen = (data[cursor].toInt() and 0xff) or ((data[cursor + 1].toInt() and 0xff) shl 8)
+                cursor += 2 + xlen
+            }
+            if (flags and 0x08 != 0) {
+                while (cursor < data.size && data[cursor] != 0.toByte()) cursor++
+                cursor++
+            }
+            if (flags and 0x10 != 0) {
+                while (cursor < data.size && data[cursor] != 0.toByte()) cursor++
+                cursor++
+            }
+            if (flags and 0x02 != 0) cursor += 2
+            if (cursor >= data.size) break
+
+            val inflater = java.util.zip.Inflater(true)
+            inflater.setInput(data, cursor, data.size - cursor)
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (!inflater.finished()) {
+                val read = runCatching { inflater.inflate(buffer) }.getOrElse { -1 }
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+            }
+            val remaining = inflater.remaining
+            inflater.end()
+            val member = out.toByteArray()
+            if (member.isEmpty()) break
+            members += member
+            // 段尾 8 字节是 CRC32 + ISIZE
+            offset = data.size - remaining + 8
+        }
+        return members
     }
 
     /** 保留可执行位，否则 rootfs 里的程序都跑不起来。 */
@@ -186,6 +299,38 @@ class SandboxInstaller(private val layout: SandboxLayout) {
          *
          * 官方 CDN 在国内很慢（3.8 MB 可能要几分钟），优先走国内镜像。
          */
+        /** 国内镜像优先，官方 CDN 兜底。 */
+        private val ALPINE_MIRRORS = listOf(
+            "https://mirrors.ustc.edu.cn/alpine/v3.20",
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20",
+            "https://dl-cdn.alpinelinux.org/alpine/v3.20",
+        )
+
+        /**
+         * Node 需要的 apk。
+         *
+         * rootfs 里已有的 musl / libcrypto3 / libssl3 / zlib / ca-certificates-bundle
+         * 不重复下发，避免覆盖系统库。
+         */
+        private val NODE_APKS = listOf(
+            "main" to "nodejs-20.15.1-r0.apk",
+            "community" to "npm-10.9.1-r0.apk",
+            "main" to "ada-libs-2.7.8-r0.apk",
+            "main" to "libbase64-0.5.2-r0.apk",
+            "main" to "brotli-libs-1.1.0-r2.apk",
+            "main" to "c-ares-1.33.1-r0.apk",
+            "main" to "nghttp2-libs-1.62.1-r0.apk",
+            "main" to "libstdc++-13.2.1_git20240309-r1.apk",
+            "main" to "libgcc-13.2.1_git20240309-r1.apk",
+            "main" to "icu-libs-74.2-r1.apk",
+            "main" to "icu-data-en-74.2-r1.apk",
+        )
+
+        /** 文件名 → 各镜像的下载地址。 */
+        internal val NODE_PACKAGES: List<Pair<String, List<String>>> = NODE_APKS.map { (repo, file) ->
+            file to ALPINE_MIRRORS.map { "$it/$repo/aarch64/$file" }
+        }
+
         val ROOTFS_URLS = listOf(
             "https://mirrors.ustc.edu.cn/alpine/v3.20/releases/aarch64/$ROOTFS_FILE",
             "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/releases/aarch64/$ROOTFS_FILE",

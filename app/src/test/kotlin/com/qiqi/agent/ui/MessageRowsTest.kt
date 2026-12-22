@@ -23,6 +23,39 @@ class MessageRowsTest {
     )
 
     @Test
+    fun `工具行排在回复正文之前`() {
+        // 实际消息顺序：助手正文先建，工具行随后追加，直接渲染工具会落到正文下面
+        val rows = buildRows(
+            listOf(
+                message(UiMessage.Role.USER, "查一下", at = 1000, id = "u1"),
+                message(UiMessage.Role.ASSISTANT, "查到了", at = 1001, id = "a1"),
+                message(UiMessage.Role.TOOL, "web_search", at = 1002, id = "t1"),
+            ),
+        )
+        assertEquals(
+            listOf(UiMessage.Role.USER, UiMessage.Role.TOOL, UiMessage.Role.ASSISTANT),
+            rows.map { it.message.role },
+        )
+        assertEquals(UiMessage.Role.USER, rows.first().message.role)
+    }
+
+    @Test
+    fun `只有思考的助手行也排在正文之前`() {
+        val rows = buildRows(
+            listOf(
+                message(UiMessage.Role.USER, "查一下", at = 1000, id = "u1"),
+                message(UiMessage.Role.ASSISTANT, "答案", at = 1003, id = "a1"),
+                message(UiMessage.Role.ASSISTANT, "", at = 1002, id = "a0"),
+                message(UiMessage.Role.TOOL, "web_search", at = 1001, id = "t1"),
+            ),
+        )
+        // 过程（工具、只有思考的助手）在正文之前，用户消息始终最前
+        assertEquals(UiMessage.Role.USER, rows.first().message.role)
+        assertEquals(UiMessage.Role.ASSISTANT, rows.last().message.role)
+        assertEquals("答案", rows.last().message.text)
+    }
+
+    @Test
     fun `工具组只留一行`() {
         val rows = buildRows(
             listOf(

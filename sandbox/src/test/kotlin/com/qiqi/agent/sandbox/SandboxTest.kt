@@ -398,3 +398,29 @@ class ElfInterpTest {
         assertNull(ElfInterp.read(file))
     }
 }
+
+/** apk 是两段 gzip 拼起来的；拆不出来就装不了 Node。 */
+class ApkSplitTest {
+
+    private fun gzip(bytes: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(out).use { it.write(bytes) }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `拆出 apk 里的两段 gzip`() {
+        val control = gzip("control".toByteArray())
+        val data = gzip("data".toByteArray())
+        val apk = control + data
+
+        val installer = com.qiqi.agent.sandbox.SandboxInstaller(
+            com.qiqi.agent.sandbox.SandboxLayout(java.io.File("/tmp/qiqi-test-base")),
+        )
+        val members = installer.gzipMembers(apk)
+
+        assertEquals(2, members.size)
+        assertEquals("control", String(members[0]))
+        assertEquals("data", String(members[1]))
+    }
+}
