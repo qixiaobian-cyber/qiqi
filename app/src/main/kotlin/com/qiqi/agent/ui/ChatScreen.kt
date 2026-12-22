@@ -146,11 +146,18 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
         VoiceRecognitionEffects(
             active = state.current == Screen.Chat,
             requestId = state.voiceRecognitionRequestId,
+            useSystemRecognizer = state.voice.asrEngine == com.qiqi.agent.voice.SpeechEngine.SYSTEM,
+            onPermissionGranted = viewModel::onVoicePermissionGranted,
             onPartial = viewModel::onVoiceRecognitionPartial,
             onResult = viewModel::onVoiceRecognitionResult,
             onError = viewModel::onVoiceRecognitionError,
         )
     }
+    VoiceRecordingEffect(
+        active = state.voiceAsrRecording,
+        onFinished = viewModel::onVoiceRecordingFinished,
+        onError = viewModel::onVoiceRecordingError,
+    )
     LaunchedEffect(state.current) {
         if (state.current != Screen.Chat && state.voiceRecognitionActive) {
             if (state.voiceCallActive) viewModel.stopVoiceCall() else viewModel.stopVoiceInput()
@@ -334,6 +341,7 @@ private fun PageContent(
             onDiagnoseSandbox = viewModel::diagnoseSandbox,
             onTasks = viewModel::openTasks,
             onVoice = viewModel::openVoice,
+            onSpeech = viewModel::openSpeech,
             onSkills = viewModel::openSkills,
             onSearchService = viewModel::openSearchService,
             onBrowser = viewModel::openBrowserSettings,
@@ -1096,13 +1104,28 @@ private fun PageContent(
             settings = state.voice,
             catalogBusy = state.voiceCatalogBusy,
             catalogMessage = state.voiceCatalogMessage,
-            onChange = viewModel::updateVoice,
+            onChange = viewModel::mutateVoice,
+            onProviderField = viewModel::updateVoiceProviderField,
             onAddProvider = viewModel::addVoiceProvider,
+            onAddBreezeProvider = viewModel::addBreezeVoiceProvider,
+            onOpenSpeech = viewModel::openSpeech,
             onRemoveProvider = viewModel::removeVoiceProvider,
             onRefreshModels = viewModel::refreshVoiceModels,
             onRefreshVoices = viewModel::refreshVoiceOptions,
             onBack = viewModel::back,
             onPreview = viewModel::previewVoice,
+        )
+
+        Screen.Speech -> SpeechScreen(
+            settings = state.voice,
+            catalogBusy = state.voiceCatalogBusy,
+            catalogMessage = state.voiceCatalogMessage,
+            onChange = viewModel::mutateVoice,
+            onProviderField = viewModel::updateSpeechProviderField,
+            onAddProvider = viewModel::addSpeechProvider,
+            onRemoveProvider = viewModel::removeSpeechProvider,
+            onRefreshModels = viewModel::refreshSpeechModels,
+            onBack = viewModel::back,
         )
 
         Screen.Skills -> {
@@ -1348,9 +1371,12 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     partial = state.voiceRecognitionPartial,
                     message = state.voiceInputMessage,
                     error = state.voiceCallError,
+                    recording = state.voiceAsrRecording,
+                    uploading = state.voiceAsrBusy,
                     onRetry = viewModel::retryVoiceCall,
                     onStop = viewModel::stopVoiceCall,
                     onDismiss = viewModel::stopVoiceInput,
+                    onFinishSpeaking = viewModel::stopVoiceRecordingAndSubmit,
                 )
             }
 

@@ -52,6 +52,9 @@ sealed interface Screen {
     /** 语音播报设置。 */
     data object Voice : Screen
 
+    /** 语音识别（听写）设置。 */
+    data object Speech : Screen
+
     /** 技能管理。 */
     data object Skills : Screen
 

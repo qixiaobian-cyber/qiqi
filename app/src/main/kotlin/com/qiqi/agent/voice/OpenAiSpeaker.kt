@@ -4,14 +4,8 @@ import android.content.Context
 import android.media.MediaPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 /**
  * OpenAI 兼容的语音合成（/audio/speech）。
@@ -23,10 +17,6 @@ import java.util.concurrent.TimeUnit
 class OpenAiSpeaker(context: Context) {
 
     private val appContext = context.applicationContext
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
 
     private var player: MediaPlayer? = null
     private val tempFiles = mutableListOf<File>()
@@ -89,46 +79,12 @@ class OpenAiSpeaker(context: Context) {
 
     private suspend fun synthesizeOne(text: String, settings: VoiceSettings): ByteArray? =
         withContext(Dispatchers.IO) {
-            val profile = settings.activeVoiceProvider
-            if (profile.baseUrl.isBlank()) {
-                error = "没有填写语音服务地址"
+            val output = VoiceTts.synthesize(text, settings)
+            if (output.bytes == null) {
+                error = output.error ?: "语音合成失败"
                 return@withContext null
             }
-            val url = VoiceCatalogClient.endpoint(profile.baseUrl, profile.speechPath)
-            val body = JSONObject().apply {
-                put("model", profile.model.ifBlank { "tts-1" })
-                put("voice", profile.voice.ifBlank { "alloy" })
-                put("input", text)
-                put("response_format", profile.responseFormat.ifBlank { "mp3" })
-                put("speed", settings.rate.toDouble().coerceIn(0.25, 4.0))
-                if (profile.instructions.isNotBlank()) {
-                    put("instructions", profile.instructions.trim())
-                }
-            }
-            val request = Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .apply { VoiceCatalogClient.applyHeaders(this, profile) }
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            try {
-                client.newCall(request).execute().use { response ->
-                    val bytes = response.body?.bytes()
-                    if (!response.isSuccessful || bytes == null || bytes.isEmpty()) {
-                        val text = bytes?.toString(Charsets.UTF_8)?.take(200).orEmpty()
-                        error = when (response.code) {
-                            401, 403 -> "语音服务鉴权失败（${response.code}），检查 Key"
-                            404 -> "语音服务地址不对（404）：$url"
-                            else -> "语音合成失败（${response.code}）${text.ifBlank { "" }}"
-                        }
-                        return@withContext null
-                    }
-                    bytes
-                }
-            } catch (e: Exception) {
-                error = "连不上语音服务：${e.message ?: "网络异常"}"
-                null
-            }
+            output.bytes
         }
 
     private fun playQueue(files: List<File>, index: Int, onDone: () -> Unit) {

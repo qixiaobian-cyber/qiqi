@@ -94,6 +94,9 @@ import com.qiqi.agent.ui.theme.AppearanceHolder
 import com.qiqi.agent.voice.EdgeSpeaker
 import com.qiqi.agent.voice.SpeakTool
 import com.qiqi.agent.voice.Speaker
+import com.qiqi.agent.voice.SpeechEngine
+import com.qiqi.agent.voice.SpeechProviderProfile
+import com.qiqi.agent.voice.VoiceAsr
 import com.qiqi.agent.voice.VoiceCallPhase
 import com.qiqi.agent.voice.VoiceCatalogClient
 import com.qiqi.agent.voice.VoiceEngine
@@ -598,6 +601,8 @@ data class ChatUiState(
     val voiceRecognitionActive: Boolean = false,
     val voiceRecognitionRequestId: Int = 0,
     val voiceRecognitionPartial: String = "",
+    val voiceAsrRecording: Boolean = false,
+    val voiceAsrBusy: Boolean = false,
     val voiceInputMessage: String? = null,
     val voiceCallActive: Boolean = false,
     val voiceCallPhase: VoiceCallPhase = VoiceCallPhase.IDLE,
@@ -1913,6 +1918,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openVoice() = push(Screen.Voice)
+
+    fun openSpeech() = push(Screen.Speech)
 
     // ---------- 消息操作 ----------
 
@@ -3981,33 +3988,96 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(speakingMessageId = null) }
     }
 
-    fun updateVoice(settings: VoiceSettings) {
-        voiceStore.save(settings)
-        _state.update { it.copy(voice = settings, voiceCatalogMessage = null) }
+    /**
+     * 按最新状态改设置。整份快照替换会把迟到的旧值写回去，
+     * 文本框连续输入时表现为丢字符（服务地址少一个字母就解析不了主机）。
+     */
+    fun mutateVoice(change: (VoiceSettings) -> VoiceSettings) {
+        _state.update { state ->
+            state.copy(voice = change(state.voice), voiceCatalogMessage = null)
+        }
+        persistVoice(_state.value.voice)
     }
 
-    fun addVoiceProvider() {
-        val settings = _state.value.voice
-        val profile = VoiceProviderProfile.custom(settings.voiceProviders.size + 1)
-        updateVoice(
-            settings.copy(
-                engine = VoiceEngine.OPENAI,
-                voiceProviders = settings.voiceProviders + profile,
-                activeVoiceProviderId = profile.id,
-            ),
+    fun updateVoiceProviderField(id: String, change: (VoiceProviderProfile) -> VoiceProviderProfile) =
+        mutateVoice { settings ->
+            if (settings.voiceProviders.none { it.id == id }) settings
+            else settings.copy(voiceProviders = settings.voiceProviders.map { if (it.id == id) change(it) else it })
+        }
+
+    /** 设置落盘放到后台：每键都要写加密存储，放在主线程会拖住输入。 */
+    private fun persistVoice(settings: VoiceSettings) {
+        val snapshot = settings
+        viewModelScope.launch(Dispatchers.IO) { voiceStore.save(snapshot) }
+    }
+
+    fun addSpeechProvider() = mutateVoice { settings ->
+        val profile = SpeechProviderProfile.custom(settings.speechProviders.size + 1)
+        settings.copy(
+            asrEngine = SpeechEngine.OPENAI,
+            speechProviders = settings.speechProviders + profile,
+            activeSpeechProviderId = profile.id,
         )
     }
 
-    fun removeVoiceProvider(id: String) {
-        val settings = _state.value.voice
+    fun removeSpeechProvider(id: String) = mutateVoice { settings ->
+        val remaining = settings.speechProviders.filterNot { it.id == id }
+        if (remaining.isEmpty()) settings
+        else settings.copy(
+            speechProviders = remaining,
+            activeSpeechProviderId = if (settings.activeSpeechProviderId == id) remaining.first().id
+            else settings.activeSpeechProviderId,
+        )
+    }
+
+    fun updateSpeechProviderField(id: String, change: (SpeechProviderProfile) -> SpeechProviderProfile) =
+        mutateVoice { settings ->
+            if (settings.speechProviders.none { it.id == id }) settings
+            else settings.copy(speechProviders = settings.speechProviders.map { if (it.id == id) change(it) else it })
+        }
+
+    fun refreshSpeechModels() {
+        val profile = _state.value.voice.activeSpeechProvider
+        viewModelScope.launch {
+            _state.update { it.copy(voiceCatalogBusy = "speech-models", voiceCatalogMessage = null) }
+            val result = voiceCatalogClient.fetchSpeechModels(profile)
+            val live = _state.value.voice.speechProviders.firstOrNull { it.id == profile.id }
+            val message = when {
+                result.value != null -> if (result.value.isEmpty()) "目录返回成功，但没有可显示的模型。模型 ID 仍可手动输入。" else null
+                else -> result.error ?: "模型目录读取失败"
+            }
+            if (live != null && result.value != null) {
+                updateSpeechProviderField(profile.id) { it.copy(models = result.value) }
+            }
+            _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = message) }
+        }
+    }
+
+    fun addVoiceProvider() = mutateVoice { settings ->
+        val profile = VoiceProviderProfile.custom(settings.voiceProviders.size + 1)
+        settings.copy(
+            engine = VoiceEngine.OPENAI,
+            voiceProviders = settings.voiceProviders + profile,
+            activeVoiceProviderId = profile.id,
+        )
+    }
+
+    fun addBreezeVoiceProvider() = mutateVoice { settings ->
+        val profile = VoiceProviderProfile.breeze()
+        settings.copy(
+            engine = VoiceEngine.OPENAI,
+            voiceProviders = settings.voiceProviders + profile,
+            activeVoiceProviderId = profile.id,
+        )
+    }
+
+    fun removeVoiceProvider(id: String) = mutateVoice { settings ->
         val remaining = settings.voiceProviders.filterNot { it.id == id }
-        if (remaining.isEmpty()) return
-        updateVoice(
-            settings.copy(
-                voiceProviders = remaining,
-                activeVoiceProviderId = if (settings.activeVoiceProviderId == id) remaining.first().id
-                else settings.activeVoiceProviderId,
-            ),
+        if (remaining.isEmpty()) settings
+        else settings.copy(
+            voiceProviders = remaining,
+            activeVoiceProviderId = if (settings.activeVoiceProviderId == id) remaining.first().id
+            else settings.activeVoiceProviderId,
         )
     }
 
@@ -4017,21 +4087,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(voiceCatalogBusy = "models", voiceCatalogMessage = null) }
             val result = voiceCatalogClient.fetchModels(profile)
             val current = _state.value.voice
-            val index = current.voiceProviders.indexOfFirst { it.id == profile.id }
-            if (index >= 0 && current.voiceProviders[index].baseUrl == profile.baseUrl) {
-                if (result.value != null) {
-                    val providers = current.voiceProviders.toMutableList()
-                    providers[index] = providers[index].copy(models = result.value)
-                    updateVoice(current.copy(voiceProviders = providers))
-                    _state.update {
-                        it.copy(voiceCatalogBusy = null, voiceCatalogMessage = if (result.value.isEmpty()) "目录返回成功，但没有可显示的模型。模型 ID 仍可手动输入。" else null)
-                    }
-                } else {
-                    _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = result.error ?: "模型目录读取失败") }
-                }
-            } else {
-                _state.update { it.copy(voiceCatalogBusy = null) }
+            val live = current.voiceProviders.firstOrNull { it.id == profile.id }
+            val message = when {
+                result.value != null -> if (result.value.isEmpty()) "目录返回成功，但没有可显示的模型。模型 ID 仍可手动输入。" else null
+                else -> result.error ?: "模型目录读取失败"
             }
+            if (live != null && result.value != null) {
+                updateVoiceProviderField(profile.id) { it.copy(models = result.value) }
+            }
+            _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = message) }
         }
     }
 
@@ -4040,22 +4104,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(voiceCatalogBusy = "voices", voiceCatalogMessage = null) }
             val result = voiceCatalogClient.fetchVoices(profile)
-            val current = _state.value.voice
-            val index = current.voiceProviders.indexOfFirst { it.id == profile.id }
-            if (index >= 0 && current.voiceProviders[index].baseUrl == profile.baseUrl) {
-                if (result.value != null) {
-                    val providers = current.voiceProviders.toMutableList()
-                    providers[index] = providers[index].copy(voices = result.value)
-                    updateVoice(current.copy(voiceProviders = providers))
-                    _state.update {
-                        it.copy(voiceCatalogBusy = null, voiceCatalogMessage = if (result.value.isEmpty()) "目录返回成功，但没有可显示的音色。音色 ID 仍可手动输入。" else null)
-                    }
-                } else {
-                    _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = result.error ?: "音色目录读取失败") }
-                }
-            } else {
-                _state.update { it.copy(voiceCatalogBusy = null) }
+            val live = _state.value.voice.voiceProviders.firstOrNull { it.id == profile.id }
+            val message = when {
+                result.value != null -> if (result.value.isEmpty()) "目录返回成功，但没有可显示的音色。音色 ID 仍可手动输入。" else null
+                else -> result.error ?: "音色目录读取失败"
             }
+            if (live != null && result.value != null) {
+                updateVoiceProviderField(profile.id) { it.copy(voices = result.value) }
+            }
+            _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = message) }
         }
     }
 
@@ -4107,6 +4164,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 voiceRecognitionActive = false,
                 voiceRecognitionPartial = "",
                 voiceInputMessage = null,
+                voiceAsrRecording = false,
+                voiceAsrBusy = false,
                 voiceCallActive = false,
                 voiceCallPhase = VoiceCallPhase.IDLE,
                 voiceCallError = null,
@@ -4125,6 +4184,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             if (it.voiceRecognitionActive) it.copy(voiceRecognitionPartial = text) else it
         }
+    }
+
+    /** 系统识别走 SpeechRecognizer；第三方识别需要权限后才开始录音。 */
+    fun onVoicePermissionGranted() {
+        if (!_state.value.voiceRecognitionActive) return
+        if (_state.value.voice.asrEngine == SpeechEngine.OPENAI) {
+            _state.update { it.copy(voiceAsrRecording = true, voiceRecognitionPartial = "") }
+        }
+    }
+
+    fun stopVoiceRecordingAndSubmit() {
+        // 停止录音后由 VoiceRecordingEffect 回调 onVoiceRecordingFinished 上传
+        _state.update { if (it.voiceAsrRecording) it.copy(voiceAsrRecording = false) else it }
+    }
+
+    fun onVoiceRecordingFinished(file: File) {
+        if (!_state.value.voiceRecognitionActive) {
+            file.delete()
+            return
+        }
+        _state.update {
+            it.copy(
+                voiceAsrRecording = false,
+                voiceAsrBusy = true,
+                voiceRecognitionPartial = "正在识别…",
+            )
+        }
+        viewModelScope.launch {
+            val result = VoiceAsr.transcribe(file, _state.value.voice)
+            file.delete()
+            _state.update { it.copy(voiceAsrBusy = false) }
+            if (result.text != null) {
+                onVoiceRecognitionResult(result.text)
+            } else {
+                onVoiceRecognitionError(result.error ?: "语音识别失败")
+            }
+        }
+    }
+
+    fun onVoiceRecordingError(message: String) {
+        _state.update { it.copy(voiceAsrRecording = false) }
+        onVoiceRecognitionError(message)
     }
 
     fun onVoiceRecognitionResult(text: String) {

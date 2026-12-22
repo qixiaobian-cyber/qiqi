@@ -31,9 +31,12 @@ internal fun VoiceStatusBar(
     partial: String,
     message: String?,
     error: String?,
+    recording: Boolean,
+    uploading: Boolean,
     onRetry: () -> Unit,
     onStop: () -> Unit,
     onDismiss: () -> Unit,
+    onFinishSpeaking: () -> Unit,
 ) {
     val title = when {
         error != null -> "语音通话暂停"
@@ -43,8 +46,20 @@ internal fun VoiceStatusBar(
         listening -> "正在听写"
         else -> "语音输入"
     }
-    val body = error ?: message ?: partial.takeIf { it.isNotBlank() }
-        ?: if (active) "说完停一下，七七会自动回答" else "说话后会填入输入框"
+    val body = when {
+        uploading -> "正在把录音发给识别服务…"
+        recording -> partial.ifBlank { "正在录音，说完点「说完了」" }
+        error != null -> error
+        message != null -> message
+        partial.isNotBlank() -> partial
+        active -> "说完停一下，七七会自动回答"
+        else -> "说话后会填入输入框"
+    }
+    val titleText = when {
+        uploading -> "正在识别"
+        recording -> "正在录音"
+        else -> title
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -72,8 +87,12 @@ internal fun VoiceStatusBar(
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(titleText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(body, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            if (recording) {
+                SmallVoiceAction("说完了", onFinishSpeaking)
+                Spacer(Modifier.width(6.dp))
             }
             if (error != null && active) {
                 SmallVoiceAction("重试", onRetry)

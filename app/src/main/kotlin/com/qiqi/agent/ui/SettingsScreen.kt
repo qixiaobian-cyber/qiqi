@@ -68,6 +68,7 @@ fun SettingsScreen(
     onDiagnoseSandbox: () -> Unit,
     onTasks: () -> Unit,
     onVoice: () -> Unit,
+    onSpeech: () -> Unit,
     onSkills: () -> Unit,
     onSearchService: () -> Unit,
     onBrowser: () -> Unit,
@@ -238,6 +239,14 @@ fun SettingsScreen(
                     title = "语音播报",
                     subtitle = if (state.voice.autoSpeak) "已开启自动朗读" else "关闭，可在消息旁手动朗读",
                     onClick = onVoice,
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = QiIcon.Mic,
+                    title = "语音识别",
+                    subtitle = if (state.voice.asrEngine == com.qiqi.agent.voice.SpeechEngine.OPENAI)
+                        "第三方转写 · ${state.voice.activeSpeechProvider.model}" else "系统识别",
+                    onClick = onSpeech,
                 )
                 RowDivider()
                 SettingsRow(

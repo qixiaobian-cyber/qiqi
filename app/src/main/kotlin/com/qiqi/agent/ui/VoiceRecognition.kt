@@ -27,6 +27,8 @@ import java.util.Locale
 internal fun VoiceRecognitionEffects(
     active: Boolean,
     requestId: Int,
+    useSystemRecognizer: Boolean,
+    onPermissionGranted: () -> Unit,
     onPartial: (String) -> Unit,
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
@@ -35,6 +37,8 @@ internal fun VoiceRecognitionEffects(
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestActive by rememberUpdatedState(active)
     val latestRequestId by rememberUpdatedState(requestId)
+    val latestUseSystem by rememberUpdatedState(useSystemRecognizer)
+    val latestPermissionGranted by rememberUpdatedState(onPermissionGranted)
     val callbacks by rememberUpdatedState(RecognitionCallbacks(onPartial, onResult, onError))
     val recognizer = remember(context) {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -70,7 +74,7 @@ internal fun VoiceRecognitionEffects(
         val id = pendingPermissionRequest
         pendingPermissionRequest = 0
         if (granted && latestActive && latestRequestId == id) {
-            beginRecognition(id)
+            if (latestUseSystem) beginRecognition(id) else latestPermissionGranted()
         } else if (!granted && latestActive && latestRequestId == id) {
             callbacks.onError("需要麦克风权限才能使用语音输入")
         }
@@ -111,7 +115,7 @@ internal fun VoiceRecognitionEffects(
             return@LaunchedEffect
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            beginRecognition(requestId)
+            if (latestUseSystem) beginRecognition(requestId) else latestPermissionGranted()
         } else {
             pendingPermissionRequest = requestId
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

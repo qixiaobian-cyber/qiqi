@@ -15,12 +15,28 @@ enum class VoiceEngine {
     OPENAI,
 }
 
+/** 第三方语音服务的接口协议；不同厂商的模型、音色和朗读接口并不通用。 */
+enum class VoiceApiProtocol(val id: String, val label: String) {
+    OPENAI("openai", "OpenAI 兼容"),
+    BREEZE("breeze", "Breeze Developer API");
+
+    companion object {
+        fun from(id: String?): VoiceApiProtocol = entries.firstOrNull { it.id == id } ?: OPENAI
+    }
+}
+
 enum class VoiceCallPhase {
     IDLE,
     LISTENING,
     THINKING,
     SPEAKING,
     ERROR,
+}
+
+/** 语音输入识别方式：默认为 Android 系统识别。 */
+enum class SpeechEngine {
+    SYSTEM,
+    OPENAI,
 }
 
 @Serializable
@@ -34,10 +50,46 @@ data class VoiceOption(
     val description: String = "",
 )
 
+/**
+ * 独立的语音识别服务配置。和 TTS 一样可以同时保存多家，
+ * 每家的地址、Key、模型和语言互不覆盖。
+ */
+data class SpeechProviderProfile(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val apiKey: String = "",
+    val model: String = "whisper-1",
+    val transcribePath: String = "/audio/transcriptions",
+    val modelsPath: String = "/models",
+    val apiKeyHeader: String = "Authorization",
+    val apiKeyPrefix: String = "Bearer ",
+    val headers: Map<String, String> = emptyMap(),
+    val language: String = "zh",
+    val models: List<VoiceModelOption> = emptyList(),
+) {
+    companion object {
+        fun default(
+            id: String = "default",
+            name: String = "OpenAI 兼容转写",
+        ) = SpeechProviderProfile(
+            id = id,
+            name = name,
+            baseUrl = "https://api.openai.com/v1",
+        )
+
+        fun custom(index: Int) = default(
+            id = UUID.randomUUID().toString(),
+            name = "识别服务 $index",
+        ).copy(baseUrl = "")
+    }
+}
+
 /** 独立的 TTS 服务配置。不同服务的地址、模型、音色和凭据互不覆盖。 */
 data class VoiceProviderProfile(
     val id: String,
     val name: String,
+    val protocol: VoiceApiProtocol = VoiceApiProtocol.OPENAI,
     val baseUrl: String,
     val apiKey: String = "",
     val model: String = "tts-1",
@@ -67,6 +119,44 @@ data class VoiceProviderProfile(
             id = UUID.randomUUID().toString(),
             name = "语音服务 $index",
         ).copy(baseUrl = "")
+
+        fun breeze() = VoiceProviderProfile(
+            id = UUID.randomUUID().toString(),
+            name = "Breeze Blue",
+            protocol = VoiceApiProtocol.BREEZE,
+            baseUrl = "https://api.breeze.blue",
+            model = "breeze-tts-2",
+            voice = "",
+            speechPath = "/v1/text-to-speech",
+            modelsPath = "/v1/models",
+            voicesPath = "/v1/voices",
+            responseFormat = "mp3",
+            apiKeyHeader = "xi-api-key",
+            apiKeyPrefix = "",
+        )
+    }
+
+    fun withProtocol(next: VoiceApiProtocol): VoiceProviderProfile = when (next) {
+        VoiceApiProtocol.BREEZE -> copy(
+            protocol = next,
+            baseUrl = if (baseUrl.isBlank() || baseUrl.contains("openai.com")) "https://api.breeze.blue" else baseUrl,
+            model = if (model.isBlank() || model == "tts-1") "breeze-tts-2" else model,
+            speechPath = "/v1/text-to-speech",
+            modelsPath = "/v1/models",
+            voicesPath = "/v1/voices",
+            apiKeyHeader = "xi-api-key",
+            apiKeyPrefix = "",
+        )
+        VoiceApiProtocol.OPENAI -> copy(
+            protocol = next,
+            baseUrl = if (baseUrl.isBlank() || baseUrl.contains("breeze.blue")) "https://api.openai.com/v1" else baseUrl,
+            model = if (model.isBlank() || model == "breeze-tts-2") "tts-1" else model,
+            speechPath = "/audio/speech",
+            modelsPath = "/models",
+            voicesPath = "",
+            apiKeyHeader = "Authorization",
+            apiKeyPrefix = "Bearer ",
+        )
     }
 }
 
@@ -82,11 +172,19 @@ data class VoiceSettings(
     val fallbackToSystem: Boolean = true,
     val voiceProviders: List<VoiceProviderProfile> = emptyList(),
     val activeVoiceProviderId: String = "",
+    val asrEngine: SpeechEngine = SpeechEngine.SYSTEM,
+    val speechProviders: List<SpeechProviderProfile> = emptyList(),
+    val activeSpeechProviderId: String = "",
 ) {
     val activeVoiceProvider: VoiceProviderProfile
         get() = voiceProviders.firstOrNull { it.id == activeVoiceProviderId }
             ?: voiceProviders.firstOrNull()
             ?: VoiceProviderProfile.default()
+
+    val activeSpeechProvider: SpeechProviderProfile
+        get() = speechProviders.firstOrNull { it.id == activeSpeechProviderId }
+            ?: speechProviders.firstOrNull()
+            ?: SpeechProviderProfile.default()
 
     companion object {
         const val MIN_RATE = 0.5f
@@ -97,9 +195,25 @@ data class VoiceSettings(
 }
 
 @Serializable
+private data class StoredSpeechProvider(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val model: String,
+    val transcribePath: String,
+    val modelsPath: String,
+    val apiKeyHeader: String,
+    val apiKeyPrefix: String,
+    val headers: Map<String, String>,
+    val language: String,
+    val models: List<VoiceModelOption>,
+)
+
+@Serializable
 private data class StoredVoiceProvider(
     val id: String,
     val name: String,
+    val protocol: String = VoiceApiProtocol.OPENAI.id,
     val baseUrl: String,
     val model: String,
     val voice: String,
@@ -139,6 +253,10 @@ class VoiceStore(context: Context) {
         val activeProviderId = prefs.getString(KEY_ACTIVE_PROVIDER, null)
             ?.takeIf { id -> providers.any { it.id == id } }
             ?: providers.firstOrNull()?.id.orEmpty()
+        val speechProviders = loadSpeechProviders().ifEmpty { listOf(SpeechProviderProfile.default()) }
+        val activeSpeechId = prefs.getString(KEY_ACTIVE_SPEECH_PROVIDER, null)
+            ?.takeIf { id -> speechProviders.any { it.id == id } }
+            ?: speechProviders.firstOrNull()?.id.orEmpty()
         return VoiceSettings(
             engine = runCatching {
                 VoiceEngine.valueOf(prefs.getString(KEY_ENGINE, VoiceEngine.SYSTEM.name)!!)
@@ -151,11 +269,17 @@ class VoiceStore(context: Context) {
             fallbackToSystem = prefs.getBoolean(KEY_FALLBACK, true),
             voiceProviders = providers,
             activeVoiceProviderId = activeProviderId,
+            asrEngine = runCatching {
+                SpeechEngine.valueOf(prefs.getString(KEY_ASR_ENGINE, SpeechEngine.SYSTEM.name)!!)
+            }.getOrElse { SpeechEngine.SYSTEM },
+            speechProviders = speechProviders,
+            activeSpeechProviderId = activeSpeechId,
         )
     }
 
     fun save(settings: VoiceSettings) {
         saveProviders(settings.voiceProviders, settings.activeVoiceProviderId)
+        saveSpeechProviders(settings.speechProviders, settings.activeSpeechProviderId)
         prefs.edit()
             .putString(KEY_ENGINE, settings.engine.name)
             .putBoolean(KEY_AUTO_SPEAK, settings.autoSpeak)
@@ -163,6 +287,7 @@ class VoiceStore(context: Context) {
             .putFloat(KEY_PITCH, settings.pitch)
             .putString(KEY_EDGE_VOICE, settings.edgeVoice)
             .putBoolean(KEY_FALLBACK, settings.fallbackToSystem)
+            .putString(KEY_ASR_ENGINE, settings.asrEngine.name)
             .apply()
     }
 
@@ -193,6 +318,80 @@ class VoiceStore(context: Context) {
         return listOf(profile)
     }
 
+    /** 旧版只有一组识别地址/Key/模型，读到时迁成一家供应商，之后不再写回旧键。 */
+    private fun loadSpeechProviders(): List<SpeechProviderProfile> {
+        val stored = prefs.getString(KEY_SPEECH_PROVIDERS, null)
+            ?.let { runCatching { json.decodeFromString(ListSerializer(StoredSpeechProvider.serializer()), it) }.getOrNull() }
+        if (!stored.isNullOrEmpty()) return stored.map { it.toSpeechProfile() }
+
+        if (!prefs.contains(KEY_ASR_BASE) && !prefs.contains(KEY_ASR_MODEL)) return emptyList()
+        val profile = SpeechProviderProfile(
+            id = LEGACY_ASR_PROVIDER_ID,
+            name = "第三方转写",
+            baseUrl = prefs.getString(KEY_ASR_BASE, "https://api.openai.com/v1")
+                ?.takeIf { it.isNotBlank() } ?: "https://api.openai.com/v1",
+            apiKey = secure.getString(KEY_ASR_KEY, "").orEmpty(),
+            model = prefs.getString(KEY_ASR_MODEL, "whisper-1")?.takeIf { it.isNotBlank() } ?: "whisper-1",
+            language = prefs.getString(KEY_ASR_LANGUAGE, "zh")?.takeIf { it.isNotBlank() } ?: "zh",
+        )
+        saveSpeechProviders(listOf(profile), profile.id)
+        prefs.edit()
+            .remove(KEY_ASR_BASE)
+            .remove(KEY_ASR_MODEL)
+            .remove(KEY_ASR_LANGUAGE)
+            .apply()
+        secure.edit().remove(KEY_ASR_KEY).apply()
+        return listOf(profile)
+    }
+
+    private fun saveSpeechProviders(providers: List<SpeechProviderProfile>, activeId: String) {
+        providers.forEach { profile ->
+            secure.edit().putString(speechKeyName(profile.id), profile.apiKey).apply()
+        }
+        val stored = providers.map { profile ->
+            StoredSpeechProvider(
+                id = profile.id,
+                name = profile.name,
+                baseUrl = profile.baseUrl,
+                model = profile.model,
+                transcribePath = profile.transcribePath,
+                modelsPath = profile.modelsPath,
+                apiKeyHeader = profile.apiKeyHeader,
+                apiKeyPrefix = profile.apiKeyPrefix,
+                headers = profile.headers,
+                language = profile.language,
+                models = profile.models,
+            )
+        }
+        prefs.edit()
+            .putString(KEY_SPEECH_PROVIDERS, json.encodeToString(ListSerializer(StoredSpeechProvider.serializer()), stored))
+            .putString(KEY_ACTIVE_SPEECH_PROVIDER, activeId)
+            .apply()
+
+        val liveIds = providers.map { speechKeyName(it.id) }.toSet()
+        val editor = secure.edit()
+        secure.all.keys.filter { it.startsWith(KEY_SPEECH_PROVIDER_KEY_PREFIX) && it !in liveIds }
+            .forEach(editor::remove)
+        editor.apply()
+    }
+
+    private fun StoredSpeechProvider.toSpeechProfile() = SpeechProviderProfile(
+        id = id,
+        name = name,
+        baseUrl = baseUrl,
+        apiKey = secure.getString(speechKeyName(id), "").orEmpty(),
+        model = model,
+        transcribePath = transcribePath,
+        modelsPath = modelsPath,
+        apiKeyHeader = apiKeyHeader,
+        apiKeyPrefix = apiKeyPrefix,
+        headers = headers,
+        language = language,
+        models = models,
+    )
+
+    private fun speechKeyName(id: String) = "$KEY_SPEECH_PROVIDER_KEY_PREFIX$id"
+
     private fun saveProviders(providers: List<VoiceProviderProfile>, activeId: String) {
         providers.forEach { profile ->
             secure.edit().putString(keyName(profile.id), profile.apiKey).apply()
@@ -201,6 +400,7 @@ class VoiceStore(context: Context) {
             StoredVoiceProvider(
                 id = profile.id,
                 name = profile.name,
+                protocol = profile.protocol.id,
                 baseUrl = profile.baseUrl,
                 model = profile.model,
                 voice = profile.voice,
@@ -231,6 +431,7 @@ class VoiceStore(context: Context) {
     private fun StoredVoiceProvider.toProfile() = VoiceProviderProfile(
         id = id,
         name = name,
+        protocol = VoiceApiProtocol.from(protocol),
         baseUrl = baseUrl,
         apiKey = secure.getString(keyName(id), "").orEmpty(),
         model = model,
@@ -264,6 +465,15 @@ class VoiceStore(context: Context) {
         const val KEY_OPENAI_MODEL = "openai_model"
         const val KEY_OPENAI_VOICE = "openai_voice"
         const val KEY_OPENAI_INSTRUCTIONS = "openai_instructions"
+        const val KEY_SPEECH_PROVIDERS = "speech_providers"
+        const val KEY_ACTIVE_SPEECH_PROVIDER = "active_speech_provider"
+        const val KEY_SPEECH_PROVIDER_KEY_PREFIX = "speech_provider_key_"
+        const val LEGACY_ASR_PROVIDER_ID = "legacy-asr"
+        const val KEY_ASR_ENGINE = "asr_engine"
+        const val KEY_ASR_BASE = "asr_base"
+        const val KEY_ASR_KEY = "asr_key"
+        const val KEY_ASR_MODEL = "asr_model"
+        const val KEY_ASR_LANGUAGE = "asr_language"
         const val LEGACY_PROVIDER_ID = "legacy-openai"
     }
 }
