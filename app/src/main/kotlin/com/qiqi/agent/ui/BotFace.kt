@@ -93,8 +93,9 @@ fun BotFace(
     val bitmaps = remember(bot.id, stamps) {
         BotMood.entries.associateWith { m ->
             val file = BotFiles.moodImage(context, bot.id, m)
-            runCatching { android.graphics.BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
-                .getOrNull()
+            runCatching {
+                android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
+            }.getOrNull()
         }
     }
     val clips = remember(bot.id, stamps) {
@@ -106,8 +107,9 @@ fun BotFace(
         BotMood.entries.associateWith { m ->
             val file = BotFiles.moodPoster(context, bot.id, m)
             if (!file.exists()) null
-            else runCatching { android.graphics.BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
-                .getOrNull()
+            else runCatching {
+                android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
+            }.getOrNull()
         }
     }
     val ownClip = remember(bot.id, stamps) {
@@ -117,13 +119,15 @@ fun BotFace(
     val ownPoster = remember(bot.id, stamps) {
         val file = BotFiles.ownClipPoster(context, bot.id)
         if (!file.exists()) null
-        else runCatching { android.graphics.BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
-            .getOrNull()
+        else runCatching {
+            android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
+        }.getOrNull()
     }
     val avatarImage = remember(bot.avatarImage) {
         bot.avatarImage?.let { path ->
-            runCatching { android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap() }
-                .getOrNull()
+            runCatching {
+                android.graphics.BitmapFactory.decodeFile(path)?.let(FaceCrop::trim)?.asImageBitmap()
+            }.getOrNull()
         }
     }
 

@@ -51,6 +51,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -1033,16 +1036,34 @@ private fun PageContent(
             onSelectModel = viewModel::selectModel,
         )
 
-        Screen.Mcp -> McpScreen(
+        Screen.Mcp -> McpCatalogScreen(
             servers = state.mcpServers,
             status = state.mcpStatus,
-            tab = state.mcpTab,
-            onTab = viewModel::setMcpTab,
             onBack = viewModel::closeMcp,
+            onOpen = { entry -> viewModel.openMcpApp(entry.id) },
+            onOpenServer = { id -> viewModel.openMcpApp(id) },
             onAdd = viewModel::addMcpServer,
             onRemove = viewModel::removeMcpServer,
-            onConnect = viewModel::connectMcpServer,
         )
+
+        is Screen.McpApp -> {
+            val entry = com.qiqi.agent.mcp.McpCatalog.byId(screen.appId)
+            if (entry == null) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { viewModel.back() }
+            } else {
+                McpAppDetailScreen(
+                    entry = entry,
+                    server = state.mcpServers.firstOrNull { it.id == entry.id },
+                    status = state.mcpStatus[entry.id],
+                    busy = state.mcpBusy == entry.id,
+                    message = state.mcpDetailMessage[entry.id],
+                    onBack = viewModel::back,
+                    onConnect = viewModel::connectMcpApp,
+                    onSave = { entry, key -> viewModel.saveMcpAppKey(entry.id, key) },
+                    onRemove = { viewModel.removeMcpServer(entry.id) },
+                )
+            }
+        }
 
         Screen.Tasks -> TaskScreen(
             tasks = state.tasks,
@@ -1220,6 +1241,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     contextUsage = state.contextUsage,
                     onUsage = viewModel::openUsage,
                     onLongPressUser = viewModel::openUserMessageMenu,
+                    selectingTextId = state.selectingTextId,
                     speakingMessageId = state.speakingMessageId,
                     menuMessageId = state.menuMessageId,
                     onSpeak = viewModel::toggleSpeak,
@@ -1281,6 +1303,9 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 .fillMaxWidth()
                 .onSizeChanged { bottomHeight = with(density) { it.height.toDp() } },
         ) {
+            if (state.selectingTextId != null) {
+                SelectionModeBar(onDone = viewModel::stopTextSelection)
+            }
             state.error?.let { ErrorBar(it, onDismiss = viewModel::dismissError) }
 
             state.contextGuard?.let { guard ->
@@ -1318,6 +1343,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 },
                 onClearGoal = viewModel::clearGoal,
                 onContext = viewModel::tapContextRing,
+                onPickModel = { modelSheetOpen = true },
             )
         }
 
@@ -1480,6 +1506,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
             MessageActionSheet(
                 canRegenerate = menuMessage.id == state.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT }?.id,
                 onCopy = { viewModel.copyMessage(menuMessage.text) },
+                onSelectText = { viewModel.startTextSelection(menuMessage.id) },
                 onSpeak = { viewModel.toggleSpeak(menuMessage.id) },
                 onRegenerate = viewModel::regenerate,
                 onShare = { viewModel.shareMessage(menuMessage.text) },
@@ -1506,9 +1533,11 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 onResend = { viewModel.resendMessage(userMenuMessage.id) },
                 onEdit = { viewModel.editMessageInNewConversation(userMenuMessage.id) },
                 onCopy = { viewModel.closeUserMessageMenu(); viewModel.copyMessage(userMenuMessage.text) },
+                onSelectText = { viewModel.startTextSelection(userMenuMessage.id) },
                 onShare = { viewModel.closeUserMessageMenu(); viewModel.shareMessage(userMenuMessage.text) },
                 onFavorite = { viewModel.favoriteMessage(userMenuMessage.id) },
                 onBranch = { viewModel.branchMessage(userMenuMessage.id) },
+                onDelete = { viewModel.deleteMessage(userMenuMessage.id) },
                 onDismiss = viewModel::closeUserMessageMenu,
             )
         }
@@ -1522,6 +1551,37 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
     state.pendingHandOver?.let { handOver ->
         HandOverCard(handOver = handOver, onComplete = viewModel::completeHandOver, onCancel = viewModel::cancelHandOver)
+    }
+}
+
+@Composable
+private fun SelectionModeBar(onDone: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(AppRadius.Medium),
+        border = cardBorderStroke(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "长按并拖动选择文字",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "完成",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable(onClick = onDone).padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+            )
+        }
     }
 }
 
@@ -1557,19 +1617,19 @@ private fun ChatTopBar(
             val bot = state.activeBot
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .controlSurface(corner = 28.dp, hazeState = hazeState)
+                    .size(64.dp)
+                    .controlSurface(corner = 32.dp, hazeState = hazeState)
                     .rowPress(onProfile),
                 contentAlignment = Alignment.Center,
             ) {
                 if (state.isGroupChat) {
                     val members = state.groupMembers
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        members.take(2).forEach { member -> BotAvatar(member, 20.dp) }
+                        members.take(2).forEach { member -> BotAvatar(member, 22.dp) }
                     }
                 } else if (bot != null) {
                     // 头像会跟着当前状态动：干活中点头、等你回复歪头、搞定弹一下
-                    BotFace(bot = bot, mood = state.faceMood, size = 48.dp)
+                    BotFace(bot = bot, mood = state.faceMood, size = 58.dp)
                 } else {
                     DefaultBotAvatar()
                 }
@@ -1772,9 +1832,9 @@ private fun BotSwitcherSheet(
             border = cardBorderStroke(),
             shadowElevation = AppElevation.Popup,
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+                .padding(top = 64.dp, end = 20.dp)
                 .fillMaxWidth(),
         ) {
             if (bots.isEmpty() && groups.isEmpty()) {
@@ -1837,7 +1897,7 @@ private fun BotSwitcherRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BotAvatar(bot, 44.dp)
@@ -1887,7 +1947,7 @@ private fun GroupSwitcherRow(
                 if (active) MaterialTheme.colorScheme.secondaryContainer
                 else androidx.compose.ui.graphics.Color.Transparent,
             )
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 群头像：把成员叠起来，不另做图标
@@ -2244,6 +2304,7 @@ private fun MessageList(
     contextUsage: ContextUsage?,
     onUsage: (String) -> Unit,
     onLongPressUser: (String) -> Unit,
+    selectingTextId: String? = null,
     speakingMessageId: String?,
     menuMessageId: String?,
     onSpeak: (String) -> Unit,
@@ -2428,6 +2489,7 @@ private fun MessageList(
                 contextUsage = contextUsage,
                 onUsage = onUsage,
                 onLongPressUser = onLongPressUser,
+                selectingText = selectingTextId == message.id,
                 speaking = speakingMessageId == message.id,
                 isLast = message.id == latestMessageId,
                 onSpeak = onSpeak,
@@ -2739,6 +2801,7 @@ private fun MessageItem(
     contextUsage: ContextUsage?,
     onUsage: (String) -> Unit,
     onLongPressUser: (String) -> Unit = {},
+    selectingText: Boolean = false,
     speaking: Boolean = false,
     isLast: Boolean = false,
     onSpeak: (String) -> Unit = {},
@@ -2757,6 +2820,10 @@ private fun MessageItem(
     groupedTools: List<UiMessage> = emptyList(),
     nextIsTool: Boolean = false,
 ) {
+    var previewImage by remember { mutableStateOf<String?>(null) }
+    previewImage?.let { data ->
+        ImagePreviewDialog(dataUrl = data, onDismiss = { previewImage = null })
+    }
     when (message.role) {
         UiMessage.Role.USER -> {
             val look = LocalAppearance.current
@@ -2790,7 +2857,8 @@ private fun MessageItem(
                                     modifier = Modifier
                                         .widthIn(max = 272.dp)
                                         .heightIn(max = 220.dp)
-                                        .clip(RoundedCornerShape(AppRadius.Small)),
+                                        .clip(RoundedCornerShape(AppRadius.Small))
+                                        .clickable { previewImage = dataUrl },
                                 )
                                 if (index < message.images.lastIndex || message.text.isNotBlank()) {
                                     Spacer(Modifier.height(8.dp))
@@ -2823,12 +2891,23 @@ private fun MessageItem(
                         }
                         // 只有图片没有文字时不画空行
                         if (message.text.isNotBlank()) {
-                            Text(
-                                text = message.text,
-                                fontSize = 15.sp,
-                                lineHeight = 22.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            if (selectingText) {
+                                SelectionContainer {
+                                    Text(
+                                        text = message.text,
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = message.text,
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
@@ -2858,9 +2937,6 @@ private fun MessageItem(
                     if (speaker != null) BotAvatar(speaker, 32.dp)
                     else DefaultBotAvatar(32.dp)
                     Spacer(Modifier.width(8.dp))
-                } else {
-                    // 占位，保持连续消息的正文与上一行左对齐
-                    Spacer(Modifier.width(40.dp))
                 }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (isGroup && message.role == UiMessage.Role.ASSISTANT) {
@@ -2929,6 +3005,7 @@ private fun MessageItem(
                             }.let { compactBlankLines(it) },
                             isError = message.isError,
                             look = look,
+                            selecting = selectingText,
                         )
                     }
 
@@ -2956,9 +3033,58 @@ private fun MessageItem(
 }
 
 /**
+ * 把助手回复按段落拆开：空行分段，段内的换行并成空格。
+ *
+ * BotHub 的回复是一条气泡一段（旁白一段、台词一段、选项列表一段），
+ * 整段塞进一个气泡会变成一大坨，也失去了「一句一句说」的节奏。
+ * 列表（以 - * 数字开头）保持段内换行，不并成一行。
+ */
+internal fun assistantParagraphs(text: String): List<String> =
+    text.trim().split(Regex("\\n\\s*\\n+"))
+        .map { paragraph ->
+            val lines = paragraph.trim().lines()
+            val isList = lines.any { line ->
+                val t = line.trimStart()
+                t.startsWith("- ") || t.startsWith("* ") || Regex("^\\d+[.、)]").containsMatchIn(t)
+            }
+            if (isList) lines.joinToString("\n")
+            else lines.joinToString(" ") { it.trim() }.trim()
+        }
+        .filter { it.isNotBlank() }
+
+/** 点开图片：黑底全屏看大图，点任意处关闭。 */
+@Composable
+private fun ImagePreviewDialog(dataUrl: String, onDismiss: () -> Unit) {
+    val bitmap = remember(dataUrl) { decodeDataUrl(dataUrl) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "图片预览",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                )
+            } else {
+                Text("图片打不开", color = Color.White, modifier = Modifier.padding(24.dp))
+            }
+        }
+    }
+}
+
+/**
  * AI 正文。
  *
- * 两种样式：「简约」直接排在背景上；「气泡」套一层浅色圆角块。
+ * 两种样式：「简约」直接排在背景上；「气泡」按段落各套一层浅色圆角块。
  * 气泡模式下把内边距调窄，否则同一段文字会明显变矮、行距也变挤。
  */
 @Composable
@@ -2966,34 +3092,46 @@ private fun AssistantText(
     text: String,
     isError: Boolean,
     look: com.qiqi.agent.ui.theme.Appearance,
+    selecting: Boolean = false,
 ) {
     val color = if (isError) MaterialTheme.colorScheme.error
     else MaterialTheme.colorScheme.onBackground
 
-    val rendered = remember(text) { MarkdownText.render(text) }
     if (look.messageStyle == com.qiqi.agent.data.MessageStyle.BUBBLE) {
-        // 左上角收窄，与用户气泡方向相反
-        val bubble = AssistantBubbleShape
-        Surface(
-            color = assistantBubbleColor(),
-            shape = bubble,
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
+        val paragraphs = remember(text) { assistantParagraphs(text) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            paragraphs.forEach { paragraph ->
+                val rendered = remember(paragraph) { MarkdownText.render(paragraph) }
+                // 左上角收窄，与用户气泡方向相反
+                Surface(
+                    color = assistantBubbleColor(),
+                    shape = AssistantBubbleShape,
+                    modifier = Modifier.widthIn(max = 320.dp),
+                ) {
+                    val body: @Composable () -> Unit = {
+                        Text(
+                            text = rendered,
+                            fontSize = look.sp(16f),
+                            lineHeight = look.sp(26f),
+                            color = color,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                    if (selecting) SelectionContainer { body() } else body()
+                }
+            }
+        }
+    } else {
+        val rendered = remember(text) { MarkdownText.render(text) }
+        val body: @Composable () -> Unit = {
             Text(
                 text = rendered,
                 fontSize = look.sp(16f),
                 lineHeight = look.sp(26f),
                 color = color,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
-    } else {
-        Text(
-            text = rendered,
-            fontSize = look.sp(16f),
-            lineHeight = look.sp(26f),
-            color = color,
-        )
+        if (selecting) SelectionContainer { body() } else body()
     }
 }
 
@@ -3105,6 +3243,7 @@ private fun UsageMetricsRow(
 private fun MessageActionSheet(
     canRegenerate: Boolean,
     onCopy: () -> Unit,
+    onSelectText: () -> Unit,
     onSpeak: () -> Unit,
     onRegenerate: () -> Unit,
     onShare: () -> Unit,
@@ -3139,6 +3278,7 @@ private fun MessageActionSheet(
             )
             Spacer(Modifier.height(8.dp))
             SheetItem(QiIcon.Copy, "复制", onCopy)
+            SheetItem(QiIcon.Document, "选择文字", onSelectText)
             SheetItem(QiIcon.Speaker, "朗读", onSpeak)
             if (canRegenerate) SheetItem(QiIcon.Refresh, "重新生成", onRegenerate)
             SheetItem(QiIcon.Share, "分享", onShare)
@@ -3263,9 +3403,11 @@ private fun UserMessageSheet(
     onResend: () -> Unit,
     onEdit: () -> Unit,
     onCopy: () -> Unit,
+    onSelectText: () -> Unit,
     onShare: () -> Unit,
     onFavorite: () -> Unit,
     onBranch: () -> Unit,
+    onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Box(
@@ -3303,6 +3445,7 @@ private fun UserMessageSheet(
                 "发送后在新对话里继续，原对话不变",
             )
             UserMenuCard(QiIcon.Copy, "复制", onCopy)
+            UserMenuCard(QiIcon.Document, "选择文字", onSelectText)
             UserMenuCard(QiIcon.Share, "分享", onShare)
             UserMenuCard(QiIcon.Heart, "添加收藏", onFavorite)
             UserMenuCard(
@@ -3311,6 +3454,7 @@ private fun UserMessageSheet(
                 onBranch,
                 "在新对话里从这里继续，原对话不变",
             )
+            UserMenuCard(QiIcon.Trash, "删除这条消息", onDelete)
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -3781,12 +3925,17 @@ private fun ToolDetail(tool: UiMessage) {
             tool.image?.let { dataUrl ->
                 val bitmap = remember(dataUrl) { decodeDataUrl(dataUrl) }
                 if (bitmap != null) {
+                    var zoomShot by remember(dataUrl) { mutableStateOf(false) }
+                    if (zoomShot) {
+                        ImagePreviewDialog(dataUrl = dataUrl, onDismiss = { zoomShot = false })
+                    }
                     Image(
                         bitmap = bitmap.asImageBitmap(),
                         contentDescription = "截图",
                         modifier = Modifier
                             .widthIn(max = 240.dp)
                             .clip(RoundedCornerShape(AppRadius.Small))
+                            .clickable { zoomShot = true }
                             .padding(bottom = 8.dp),
                         contentScale = ContentScale.FillWidth,
                     )
@@ -4033,6 +4182,7 @@ private fun Composer(
     onEditGoal: () -> Unit,
     onClearGoal: () -> Unit,
     onContext: () -> Unit,
+    onPickModel: () -> Unit,
 ) {
     // 输入框自己持有一份 TextFieldState。旧的两个回调式重载（String / TextFieldValue）
     // 由 IME 拥有 composition，发送后外部清空时，输入法会把未上屏的组词再提交一遍，
@@ -4123,6 +4273,27 @@ private fun Composer(
                 .solidPanel(corner = AppRadius.XLarge, elevation = 6.dp)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
+                // 当前模型：点开就是模型选择面板。不显示的话根本不知道在跟哪个模型说话
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AppRadius.Small))
+                        .clickable(onClick = onPickModel)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QiIcon(QiIcon.Sparkle, size = 12.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = state.modelLabel,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    QiIcon(QiIcon.ChevronDown, size = 12.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 ComposerChips(
                     state = state,
                     onRemoveAttachment = onRemoveAttachment,

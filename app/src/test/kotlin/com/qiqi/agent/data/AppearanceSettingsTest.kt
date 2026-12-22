@@ -13,7 +13,7 @@ class AppearanceSettingsTest {
         assertEquals(ThemeMode.SYSTEM, settings.themeMode)
         assertEquals(AccentPalette.MONOCHROME, settings.accent)
         assertEquals(1.0f, settings.fontScale)
-        assertEquals(MessageStyle.PLAIN, settings.messageStyle)
+        assertEquals(MessageStyle.BUBBLE, settings.messageStyle)
         assertEquals(WidgetStyle.DEFAULT, settings.widgetStyle)
         assertTrue(settings.backgroundImage.isEmpty())
     }

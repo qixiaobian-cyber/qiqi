@@ -72,7 +72,8 @@ data class Bot(
     /** 列表副标题：没写简介时给个占位。 */
     val signature: String get() = intro.ifBlank { "还没有签名" }
 
-    fun toolEnabled(id: String): Boolean = tools[id] ?: BotTools.defaultOn(id)
+    fun toolEnabled(id: String): Boolean =
+        tools[id] ?: BotTools.legacyParent(id)?.let { parent -> tools[parent] } ?: BotTools.defaultOn(id)
 
     val enabledToolCount: Int get() = BotTools.ALL.count { toolEnabled(it.id) }
 
@@ -135,14 +136,23 @@ object BotDefaults {
 object BotTools {
 
     const val WEB_SEARCH = "web_search"
+    const val WEB_FETCH = "web_fetch"
+    const val READ_FILE = "read_file"
+    const val WRITE_FILE = "write_file"
+    const val EDIT_FILE = "edit_file"
+    const val GREP = "grep"
+    const val LIST_DIR = "list_dir"
+    const val SHELL = "shell"
     const val BROWSER = "browser"
     const val SCHEDULE = "schedule"
     const val CALENDAR = "calendar"
     const val SCREEN_TIME = "screen_time"
-    const val WORKSPACE_SEARCH = "workspace_search"
-    const val WORKSPACE = "workspace"
-    const val HISTORY = "history"
     const val DEVICE = "device"
+
+    /** 旧版把文件与终端合在「工作区」一个开关里，历史对话另算一项。 */
+    const val LEGACY_WORKSPACE = "workspace"
+    const val LEGACY_WORKSPACE_SEARCH = "workspace_search"
+    const val HISTORY = "history"
 
     data class Entry(
         val id: String,
@@ -153,17 +163,31 @@ object BotTools {
 
     val ALL: List<Entry> = listOf(
         Entry(WEB_SEARCH, "联网搜索", "联网搜索，补充最新信息", true),
+        Entry(WEB_FETCH, "读取网页", "打开链接并读取网页正文", true),
+        Entry(READ_FILE, "读取文件", "读取工作区里的文件内容", true),
+        Entry(WRITE_FILE, "写入文件", "在工作区新建或覆盖文件", true),
+        Entry(EDIT_FILE, "编辑文件", "按片段替换修改已有文件", true),
+        Entry(GREP, "搜索文件内容", "在工作区里按内容检索文件", true),
+        Entry(LIST_DIR, "查找文件", "按路径列出工作区目录与文件", true),
+        Entry(SHELL, "终端命令", "在工作区 Shell 里执行命令", true),
         Entry(BROWSER, "浏览器控制", "允许此 Bot 浏览和操作网页，使用浏览器中的登录状态。", true),
         Entry(SCHEDULE, "管理定时任务", "允许 AI 创建、查看、修改或删除定时任务", true),
         Entry(CALENDAR, "系统日历", "需先授予日历读写权限后才能启用", false),
         Entry(SCREEN_TIME, "屏幕使用时间", "需先授予使用情况访问权限后才能启用", false),
-        Entry(WORKSPACE_SEARCH, "搜索工作区", "允许 AI 检索当前 Bot 获准访问的工作区文件夹", true),
-        Entry(WORKSPACE, "工作区", "允许 AI 访问工作区文件，并在工作区 Shell 中执行命令", true),
-        Entry(HISTORY, "历史对话上下文", "允许 AI 搜索历史对话，并读取相关消息内容", true),
         Entry(DEVICE, "手机控制", "需先开启无障碍服务后才能启用", false),
     )
 
     fun defaultOn(id: String): Boolean = ALL.firstOrNull { it.id == id }?.defaultOn ?: true
+
+    /**
+     * 旧版开关到新版逐项开关的映射。
+     * 以前关掉「工作区」就等于关掉全部文件与终端工具，升级后要保持这个结果。
+     */
+    fun legacyParent(id: String): String? = when (id) {
+        READ_FILE, WRITE_FILE, EDIT_FILE, LIST_DIR, SHELL -> LEGACY_WORKSPACE
+        GREP -> LEGACY_WORKSPACE_SEARCH
+        else -> null
+    }
 }
 
 /** 进化：攒够回复轮数就自动沉淀人格与记忆。 */

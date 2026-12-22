@@ -559,7 +559,7 @@ fun BotToolsScreen(
     onOpenUsageAccess: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
 ) {
-    BotPage(title = "工具", onBack = onBack) {
+    BotPage(title = "内置工具", onBack = onBack) {
         BotCard {
             BotTools.ALL.forEachIndexed { index, entry ->
                 if (index > 0) RowDivider()
@@ -570,13 +570,9 @@ fun BotToolsScreen(
                     else -> true
                 }
                 HubRow(
-                    icon = null,
+                    icon = toolIcon(entry.id),
                     title = entry.name,
-                    hint = if (entry.id == BotTools.SCREEN_TIME && ready) {
-                        "查看今日应用使用时长"
-                    } else {
-                        entry.hint
-                    },
+                    hint = if (!ready) entry.hint else null,
                     switch = bot.toolEnabled(entry.id) && ready,
                     onSwitch = if (ready) ({ on -> onToggle(entry.id, on) }) else null,
                     dimmed = !ready,
@@ -585,6 +581,24 @@ fun BotToolsScreen(
             }
         }
     }
+}
+
+/** 每个内置工具在列表里的图标。 */
+private fun toolIcon(id: String): QiIcon = when (id) {
+    BotTools.WEB_SEARCH -> QiIcon.Search
+    BotTools.WEB_FETCH -> QiIcon.Cloud
+    BotTools.READ_FILE -> QiIcon.Document
+    BotTools.WRITE_FILE -> QiIcon.Upload
+    BotTools.EDIT_FILE -> QiIcon.Pencil
+    BotTools.GREP -> QiIcon.Search
+    BotTools.LIST_DIR -> QiIcon.Folder
+    BotTools.SHELL -> QiIcon.Terminal
+    BotTools.BROWSER -> QiIcon.Browser
+    BotTools.SCHEDULE -> QiIcon.Clock
+    BotTools.CALENDAR -> QiIcon.Clock
+    BotTools.SCREEN_TIME -> QiIcon.Chart
+    BotTools.DEVICE -> QiIcon.Robot
+    else -> QiIcon.Gear
 }
 
 /** MCP：跟随全局开关。 */
@@ -840,12 +854,12 @@ private fun HubRow(
         if (icon != null) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(AppRadius.Small))
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                QiIcon(icon, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                QiIcon(icon, size = 18.dp, color = MaterialTheme.colorScheme.onSurface)
             }
             Spacer(Modifier.width(12.dp))
         }

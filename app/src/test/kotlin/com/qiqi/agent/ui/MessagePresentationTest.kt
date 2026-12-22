@@ -7,6 +7,27 @@ import java.time.ZoneId
 
 class MessagePresentationTest {
 
+    @Test
+    fun `助手段落气泡按空行拆分并合并普通换行`() {
+        assertEquals(
+            listOf("第一段 第一段续句", "第二段"),
+            assistantParagraphs("第一段\n第一段续句\n\n第二段"),
+        )
+    }
+
+    @Test
+    fun `列表段落保留项目符号换行`() {
+        assertEquals(
+            listOf("说明", "- 选项一\n- 选项二"),
+            assistantParagraphs("说明\n\n- 选项一\n- 选项二"),
+        )
+    }
+
+    @Test
+    fun `空白段落会被丢弃`() {
+        assertEquals(listOf("内容"), assistantParagraphs("\n内容\n\n  \n"))
+    }
+
     private fun at(hour: Int, minute: Int): Long =
         LocalDateTime.of(2026, 10, 30, hour, minute)
             .atZone(ZoneId.systemDefault())

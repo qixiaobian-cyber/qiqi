@@ -75,7 +75,7 @@ data class AppearanceSettings(
     val accent: AccentPalette = AccentPalette.MONOCHROME,
     /** 聊天字号缩放，0.85 ~ 1.4。 */
     val fontScale: Float = 1.0f,
-    val messageStyle: MessageStyle = MessageStyle.PLAIN,
+    val messageStyle: MessageStyle = MessageStyle.BUBBLE,
     val widgetStyle: WidgetStyle = WidgetStyle.DEFAULT,
     /** 对话头像布局。 */
     val chatLayout: ChatLayout = ChatLayout.NONE,

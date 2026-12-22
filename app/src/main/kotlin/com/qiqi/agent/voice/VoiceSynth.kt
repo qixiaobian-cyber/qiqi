@@ -16,6 +16,7 @@ import java.util.UUID
 class VoiceSynth(private val context: Context) {
 
     private val appContext = context.applicationContext
+    private val openAiSpeaker = OpenAiSpeaker(appContext)
 
     data class Result(val file: File?, val error: String?)
 
@@ -29,29 +30,35 @@ class VoiceSynth(private val context: Context) {
         val spoken = VoiceText.prepare(text)
         if (spoken.isBlank()) return@withContext Result(null, "文本为空")
 
-        if (settings.engine != VoiceEngine.EDGE) {
-            return@withContext Result(
-                null,
-                "语音条需要 Edge 语音：系统 TTS 无法导出音频文件，请到设置里切换",
-            )
+        if (settings.engine == VoiceEngine.SYSTEM) {
+            return@withContext Result(null, "系统语音引擎不能导出语音文件，请切换到 Edge 或 OpenAI 兼容引擎")
         }
 
         val dir = File(appContext.filesDir, "voice").apply { mkdirs() }
         val out = File(dir, "voice_${UUID.randomUUID()}.mp3")
 
         val ok = runCatching {
-            EdgeSpeaker(appContext).synthesizeToFile(
-                text = spoken,
-                voice = settings.edgeVoice,
-                rate = settings.rate,
-                pitch = settings.pitch,
-                target = out,
-            )
+            when (settings.engine) {
+                VoiceEngine.SYSTEM -> false
+                VoiceEngine.EDGE -> EdgeSpeaker(appContext).synthesizeToFile(
+                    text = spoken,
+                    voice = settings.edgeVoice,
+                    rate = settings.rate,
+                    pitch = settings.pitch,
+                    target = out,
+                )
+                VoiceEngine.OPENAI -> openAiSpeaker.synthesizeToFile(
+                    text = spoken,
+                    settings = settings,
+                    target = out,
+                )
+            }
         }.getOrElse { false }
 
         if (!ok || !out.isFile || out.length() == 0L) {
             out.delete()
-            return@withContext Result(null, "语音合成失败，检查网络或 Edge 音色设置")
+            val reason = if (settings.engine == VoiceEngine.OPENAI) openAiSpeaker.error else null
+            return@withContext Result(null, reason ?: "语音合成失败，请检查网络和引擎设置")
         }
 
         // 原文存成同名 .txt。语音条是合成出来的，文字本来就在手上，

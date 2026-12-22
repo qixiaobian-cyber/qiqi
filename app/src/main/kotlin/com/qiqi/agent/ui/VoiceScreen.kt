@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.voice.EdgeProtocol
@@ -87,17 +88,67 @@ fun VoiceScreen(
                     Chip("Edge 在线", settings.engine == VoiceEngine.EDGE) {
                         onChange(settings.copy(engine = VoiceEngine.EDGE))
                     }
+                    Chip("OpenAI 兼容", settings.engine == VoiceEngine.OPENAI) {
+                        onChange(settings.copy(engine = VoiceEngine.OPENAI))
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (settings.engine == VoiceEngine.EDGE) {
-                        "微软 Edge 的神经语音，中文自然很多，需要联网。"
-                    } else {
-                        "系统自带引擎，离线可用，音质取决于系统装的语音包。"
+                    when (settings.engine) {
+                        VoiceEngine.EDGE -> "微软 Edge 的神经语音，中文自然很多，需要联网。"
+                        VoiceEngine.OPENAI -> "任何提供 /audio/speech 的服务：OpenAI、Groq、硅基流动、自建网关都行。"
+                        VoiceEngine.SYSTEM -> "系统自带引擎，离线可用，音质取决于系统装的语音包。"
                     },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (settings.engine == VoiceEngine.OPENAI) {
+                Card {
+                    Label("服务地址")
+                    VoiceField(
+                        value = settings.openaiBaseUrl,
+                        onChange = { onChange(settings.copy(openaiBaseUrl = it)) },
+                        placeholder = "https://api.openai.com/v1",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Label("API Key")
+                    VoiceField(
+                        value = settings.openaiApiKey,
+                        onChange = { onChange(settings.copy(openaiApiKey = it)) },
+                        placeholder = "sk-…",
+                        secret = true,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Label("模型")
+                    VoiceField(
+                        value = settings.openaiModel,
+                        onChange = { onChange(settings.copy(openaiModel = it)) },
+                        placeholder = "tts-1 / gpt-4o-mini-tts",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Label("音色")
+                    VoiceField(
+                        value = settings.openaiVoice,
+                        onChange = { onChange(settings.copy(openaiVoice = it)) },
+                        placeholder = "alloy / nova / shimmer",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Label("语气指令（可选）")
+                    VoiceField(
+                        value = settings.openaiInstructions,
+                        onChange = { onChange(settings.copy(openaiInstructions = it)) },
+                        placeholder = "用温柔、自然的语气朗读",
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "接口是 POST {服务地址}/audio/speech，返回 MP3。留空 Key 时只发地址，适合自建无鉴权网关。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (settings.engine == VoiceEngine.EDGE) {
@@ -236,11 +287,12 @@ fun VoiceScreen(
 
             Spacer(Modifier.height(4.dp))
             Text(
-                if (settings.engine == VoiceEngine.EDGE) {
-                    "Edge 在线朗读调用微软的公开朗读通道，不需要填 API Key，" +
+                when (settings.engine) {
+                    VoiceEngine.EDGE -> "Edge 在线朗读调用微软的公开朗读通道，不需要填 API Key，" +
                         "但要把文本发到微软的服务器。代码块会被跳过并念一句提示。"
-                } else {
-                    "用系统自带的语音引擎，不需要联网。代码块会被跳过并念一句提示，" +
+                    VoiceEngine.OPENAI -> "用你自己配置的 OpenAI 兼容语音服务，文本会发到该服务。" +
+                        "代码块会被跳过并念一句提示。"
+                    VoiceEngine.SYSTEM -> "用系统自带的语音引擎，不需要联网。代码块会被跳过并念一句提示，" +
                         "Markdown 符号不会念出来。"
                 },
                 fontSize = 12.sp,
@@ -285,4 +337,38 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun Label(text: String) {
     Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun VoiceField(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    secret: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(AppRadius.Medium))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                placeholder,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }

@@ -125,20 +125,24 @@ class BotStoreTest {
         assertTrue(old.useGlobalMcp)
         assertTrue(old.useGlobalSkills)
         assertTrue(old.tools.isEmpty())
-        assertEquals(6, old.enabledToolCount)
+        assertEquals(10, old.enabledToolCount)
     }
 
     @Test
-    fun `默认开启六个工具，日历、屏幕使用时间与手机控制默认关`() {
+    fun `默认开启十个工具，日历、屏幕使用时间与手机控制默认关`() {
         val fresh = bot("a")
-        assertEquals(9, BotTools.ALL.size)
-        assertEquals(6, fresh.enabledToolCount)
+        assertEquals(13, BotTools.ALL.size)
+        assertEquals(10, fresh.enabledToolCount)
         assertTrue(fresh.toolEnabled(BotTools.WEB_SEARCH))
+        assertTrue(fresh.toolEnabled(BotTools.WEB_FETCH))
+        assertTrue(fresh.toolEnabled(BotTools.READ_FILE))
+        assertTrue(fresh.toolEnabled(BotTools.WRITE_FILE))
+        assertTrue(fresh.toolEnabled(BotTools.EDIT_FILE))
+        assertTrue(fresh.toolEnabled(BotTools.GREP))
+        assertTrue(fresh.toolEnabled(BotTools.LIST_DIR))
+        assertTrue(fresh.toolEnabled(BotTools.SHELL))
         assertTrue(fresh.toolEnabled(BotTools.BROWSER))
         assertTrue(fresh.toolEnabled(BotTools.SCHEDULE))
-        assertTrue(fresh.toolEnabled(BotTools.WORKSPACE_SEARCH))
-        assertTrue(fresh.toolEnabled(BotTools.WORKSPACE))
-        assertTrue(fresh.toolEnabled(BotTools.HISTORY))
         assertTrue(!fresh.toolEnabled(BotTools.CALENDAR))
         assertTrue(!fresh.toolEnabled(BotTools.SCREEN_TIME))
         assertTrue(!fresh.toolEnabled(BotTools.DEVICE))
@@ -148,7 +152,7 @@ class BotStoreTest {
     fun `显式关掉的工具优先于默认值`() {
         val bot = bot("a").copy(tools = mapOf(BotTools.WEB_SEARCH to false))
         assertTrue(!bot.toolEnabled(BotTools.WEB_SEARCH))
-        assertEquals(5, bot.enabledToolCount)
+        assertEquals(9, bot.enabledToolCount)
     }
 
     @Test
@@ -211,7 +215,7 @@ class BotStoreTest {
         assertTrue(default.systemPrompt.startsWith("你是运行在 七七 中的 Agent"))
         assertTrue(default.systemPrompt.endsWith("{{device_info}}"))
         assertTrue(default.systemPrompt.contains("不要假装调用了工具"))
-        assertTrue(BotTools.defaultOn(BotTools.WORKSPACE))
+        assertTrue(BotTools.defaultOn(BotTools.READ_FILE))
     }
 
     @Test

@@ -43,6 +43,9 @@ sealed interface Screen {
 
     data object Mcp : Screen
 
+    /** MCP 应用详情：说明、文档、登录方式与输入框。 */
+    data class McpApp(val appId: String) : Screen
+
     /** 定时任务管理。 */
     data object Tasks : Screen
 

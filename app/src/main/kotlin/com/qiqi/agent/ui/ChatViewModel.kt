@@ -432,6 +432,10 @@ data class ChatUiState(
     val mcpOAuthMessage: String? = null,
     /** 每个服务器的连接状态文案。 */
     val mcpStatus: Map<String, String> = emptyMap(),
+    /** 正在验证/连接的 MCP 应用 id。 */
+    val mcpBusy: String? = null,
+    /** MCP 应用详情页的提示文案（连接结果、失败原因）。 */
+    val mcpDetailMessage: Map<String, String> = emptyMap(),
     /** 是否允许模型操控屏幕。用户可单独关掉。 */
     val deviceControlEnabled: Boolean = true,
     /** 页面栈，最后一个是当前页。返回即 pop。 */
@@ -607,6 +611,8 @@ data class ChatUiState(
     val usageMessageId: String? = null,
     /** 长按用户消息弹出的菜单。 */
     val userMenuMessageId: String? = null,
+    /** 正在对这条消息做文字选择（长按菜单里点「选择文字」进入）。 */
+    val selectingTextId: String? = null,
     /** 工作区当前目录（相对工作区根，空表示根）。 */
     val workspacePath: String = "",
     val workspaceEntries: List<WorkspaceEntry> = emptyList(),
@@ -877,6 +883,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val speaker = Speaker(app)
     private val voiceSynth = VoiceSynth(app)
     private val edgeSpeaker = EdgeSpeaker(app)
+    private val openAiSpeaker = com.qiqi.agent.voice.OpenAiSpeaker(app)
 
     private val deviceController = DeviceController(
         capabilitiesProvider = { CapabilityProbe.detect(getApplication()) },
@@ -1869,6 +1876,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openMcp() = push(Screen.Mcp)
 
+    fun openMcpApp(appId: String) = push(Screen.McpApp(appId))
+
     fun closeMcp() = back()
 
     fun openTasks() {
@@ -1927,14 +1936,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         send()
     }
 
-    /** 删除单条回复。只删界面上的这条，不重写历史，避免与真实上下文不一致。 */
+    /** 删除单条消息（用户或助手都行）：界面、上下文历史、落盘三处一起删。 */
     fun deleteMessage(id: String) {
-        _state.update { state ->
-            state.copy(
-                messages = state.messages.filterNot { it.id == id },
+        val state = _state.value
+        val index = state.messages.indexOfFirst { it.id == id }
+        if (index < 0) return
+        _state.update {
+            it.copy(
+                messages = it.messages.filterNot { m -> m.id == id },
                 menuMessageId = null,
+                userMenuMessageId = null,
+                selectingTextId = if (it.selectingTextId == id) null else it.selectingTextId,
+                contextSummary = if (index < it.summaryUpTo) null else it.contextSummary,
+                summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
             )
         }
+        // 历史里 system 不占界面位置，按可见序列找到真实下标；不能用对象相等，
+        // 两条内容完全相同的消息也必须只删用户点中的那一条。
+        val historyIndex = history.withIndex()
+            .filterNot { it.value is Message.System }
+            .getOrNull(index)
+            ?.index
+        if (historyIndex != null) history.removeAt(historyIndex)
+        state.currentSessionId?.let { sessionId ->
+            viewModelScope.launch { persist(sessionId) }
+        }
+    }
+
+    /** 进入/退出某条消息的文字选择模式。 */
+    fun startTextSelection(id: String) {
+        _state.update { it.copy(selectingTextId = id, userMenuMessageId = null, menuMessageId = null) }
+    }
+
+    fun stopTextSelection() {
+        _state.update { it.copy(selectingTextId = null) }
     }
 
     fun openMessageMenu(id: String) = _state.update { it.copy(menuMessageId = id) }
@@ -3867,6 +3902,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun speak(text: String, onDone: () -> Unit) {
         val settings = _state.value.voice
+        if (settings.engine == VoiceEngine.OPENAI) {
+            viewModelScope.launch {
+                val ok = openAiSpeaker.speak(text, settings, onDone)
+                if (!ok) {
+                    val reason = openAiSpeaker.error
+                    if (settings.fallbackToSystem) {
+                        _state.update { it.copy(error = "在线朗读不可用，已改用系统语音（$reason）") }
+                        speaker.speak(text, settings, onDone)
+                    } else {
+                        _state.update { it.copy(error = "在线朗读失败：$reason") }
+                        onDone()
+                    }
+                }
+            }
+            return
+        }
         if (settings.engine == VoiceEngine.EDGE) {
             viewModelScope.launch {
                 val ok = edgeSpeaker.speak(
@@ -3895,6 +3946,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun stopSpeaking() {
         speaker.stop()
         edgeSpeaker.stop()
+        openAiSpeaker.stop()
         _state.update { it.copy(speakingMessageId = null) }
     }
 
@@ -3903,11 +3955,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(voice = settings) }
     }
 
-    fun voiceError(): String? = edgeSpeaker.error ?: speaker.error
+    fun voiceError(): String? = openAiSpeaker.error ?: edgeSpeaker.error ?: speaker.error
 
     override fun onCleared() {
         speaker.release()
         edgeSpeaker.release()
+        openAiSpeaker.release()
         browserEngine.close()
         super.onCleared()
     }
@@ -3971,6 +4024,106 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 从应用目录接入：按目录条目的登录方式建配置、连接并发现工具。 */
+    fun connectMcpApp(appId: String) {
+        val entry = com.qiqi.agent.mcp.McpCatalog.byId(appId) ?: return
+        if (_state.value.mcpBusy != null) return
+        val existing = _state.value.mcpServers.firstOrNull { it.id == appId }
+        if (existing != null && _state.value.mcpStatus[appId]?.startsWith("已连接") == true) return
+        _state.update { it.copy(mcpBusy = appId, mcpDetailMessage = it.mcpDetailMessage - appId) }
+        viewModelScope.launch {
+            try {
+                val base = existing ?: McpServerConfig(
+                    id = entry.id,
+                    name = entry.name,
+                    url = entry.url,
+                    authType = if (entry.signIn == "oauth") "oauth" else "none",
+                )
+                var config = base
+                if (entry.signIn == "oauth" && config.accessToken.isBlank()) {
+                    val discovered = com.qiqi.agent.mcp.McpOAuthDiscovery.discover(
+                        entry.url,
+                        config.redirectUri,
+                    )
+                    config = config.copy(
+                        authUrl = discovered.authUrl,
+                        tokenUrl = discovered.tokenUrl,
+                        clientId = discovered.clientId,
+                        scope = discovered.scope.ifBlank { config.scope },
+                    )
+                }
+                if (existing == null) {
+                    addMcpServer(config)
+                } else if (config != existing) {
+                    mcpStore.save(mcpStore.load().map { if (it.id == config.id) config else it })
+                    _state.update { it.copy(mcpServers = mcpStore.load()) }
+                }
+                connectMcpServer(config.id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(mcpDetailMessage = it.mcpDetailMessage + (appId to "连接失败：${error.message ?: "未知错误"}"))
+                }
+            } finally {
+                _state.update { it.copy(mcpBusy = null) }
+            }
+        }
+    }
+
+    /** 填 Key 的应用：先试连一次，确认可用再保存；连不上就把原因留在详情页。 */
+    fun saveMcpAppKey(appId: String, rawKey: String) {
+        val entry = com.qiqi.agent.mcp.McpCatalog.byId(appId) ?: return
+        val key = rawKey.trim()
+        if (key.isEmpty() || _state.value.mcpBusy != null) return
+        _state.update { it.copy(mcpBusy = appId, mcpDetailMessage = it.mcpDetailMessage - appId) }
+        viewModelScope.launch {
+            val config = buildApiKeyConfig(entry, key)
+            val connection = mcpManager.connect(config)
+            if (connection == null) {
+                val reason = mcpManager.error(config.id) ?: "未知错误"
+                _state.update {
+                    it.copy(
+                        mcpBusy = null,
+                        mcpDetailMessage = it.mcpDetailMessage + (appId to "Key 验证失败：$reason"),
+                    )
+                }
+                return@launch
+            }
+            val stored = mcpStore.load().filterNot { it.id == config.id } + config
+            mcpStore.save(stored)
+            _state.update {
+                it.copy(
+                    mcpBusy = null,
+                    mcpServers = stored,
+                    mcpStatus = it.mcpStatus + (config.id to "已连接，发现 ${connection.tools.size} 个工具"),
+                    mcpDetailMessage = it.mcpDetailMessage + (appId to "已验证并保存"),
+                )
+            }
+        }
+    }
+
+    private fun buildApiKeyConfig(
+        entry: com.qiqi.agent.mcp.McpCatalogEntry,
+        key: String,
+    ): com.qiqi.agent.mcp.McpServerConfig {
+        val headers = linkedMapOf<String, String>()
+        val url = if (entry.keyIn == "query") {
+            val sep = if (entry.url.contains('?')) "&" else "?"
+            "${entry.url}$sep${entry.keyName}=${java.net.URLEncoder.encode(key, "UTF-8")}"
+        } else {
+            headers[entry.keyName] = entry.keyPrefix + key
+            entry.url
+        }
+        return com.qiqi.agent.mcp.McpServerConfig(
+            id = entry.id,
+            name = entry.name,
+            url = url,
+            headers = headers,
+            authType = "none",
+        )
+    }
+
     /** 连接并发现工具。状态写回界面，失败也照常展示原因。 */
     fun connectMcpServer(id: String) {
         val config = _state.value.mcpServers.firstOrNull { it.id == id } ?: return
@@ -3997,7 +4150,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        _state.update { it.copy(mcpStatus = it.mcpStatus + (id to "连接中…")) }
+        _state.update {
+            it.copy(
+                mcpStatus = it.mcpStatus + (id to "连接中…"),
+                mcpBusy = id,
+                mcpDetailMessage = it.mcpDetailMessage - id,
+            )
+        }
 
         viewModelScope.launch {
             val connection = mcpManager.connect(config)
@@ -4006,7 +4165,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 "连接失败：${mcpManager.error(id) ?: "未知错误"}"
             }
-            _state.update { it.copy(mcpStatus = it.mcpStatus + (id to message)) }
+            _state.update {
+                it.copy(
+                    mcpStatus = it.mcpStatus + (id to message),
+                    mcpBusy = null,
+                    mcpDetailMessage = it.mcpDetailMessage + (id to message),
+                )
+            }
         }
     }
 
@@ -4312,6 +4477,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 referencedConversations = emptyList(),
                 quotePickerOpen = false,
                 messages = toUiMessages(session),
+                selectingTextId = null,
                 error = null,
                 restoringSession = false,
             )
@@ -6534,11 +6700,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // 内置工具按 Bot 的开关拆分：文件与 shell 属于「工作区」，grep 属于「搜索工作区」，
         // web_fetch 属于「联网搜索」
         val builtinNames = buildSet {
-            if (botOn(com.qiqi.agent.data.BotTools.WORKSPACE)) {
-                addAll(listOf("read_file", "write_file", "edit_file", "list_dir", "shell"))
-            }
-            if (botOn(com.qiqi.agent.data.BotTools.WORKSPACE_SEARCH)) add("grep")
-            if (botOn(com.qiqi.agent.data.BotTools.WEB_SEARCH)) add("web_fetch")
+            if (botOn(com.qiqi.agent.data.BotTools.READ_FILE)) add("read_file")
+            if (botOn(com.qiqi.agent.data.BotTools.WRITE_FILE)) add("write_file")
+            if (botOn(com.qiqi.agent.data.BotTools.EDIT_FILE)) add("edit_file")
+            if (botOn(com.qiqi.agent.data.BotTools.LIST_DIR)) add("list_dir")
+            if (botOn(com.qiqi.agent.data.BotTools.SHELL)) add("shell")
+            if (botOn(com.qiqi.agent.data.BotTools.GREP)) add("grep")
+            if (botOn(com.qiqi.agent.data.BotTools.WEB_FETCH)) add("web_fetch")
         }
         var registry = BuiltinTools.registry(workspace) { EnvRules.toMap(envStore.load()) }
             .narrowTo(builtinNames)
@@ -6571,7 +6739,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             // AI 自建的提醒默认投递回当前对话
             registry = registry.mergeWith(ScheduleTools.registry(getApplication(), taskStore, sessionId, bot?.id))
         }
-        if (botOn(com.qiqi.agent.data.BotTools.HISTORY)) {
+        if (bot?.toolEnabled(com.qiqi.agent.data.BotTools.HISTORY) != false) {
             // 只给这只 Bot 自己的会话，别的 Bot 说过的话不该被它看见
             val owner = bot?.id
             registry = registry.mergeWith(
