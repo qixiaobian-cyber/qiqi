@@ -142,6 +142,20 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    if (state.voiceRecognitionActive) {
+        VoiceRecognitionEffects(
+            active = state.current == Screen.Chat,
+            requestId = state.voiceRecognitionRequestId,
+            onPartial = viewModel::onVoiceRecognitionPartial,
+            onResult = viewModel::onVoiceRecognitionResult,
+            onError = viewModel::onVoiceRecognitionError,
+        )
+    }
+    LaunchedEffect(state.current) {
+        if (state.current != Screen.Chat && state.voiceRecognitionActive) {
+            if (state.voiceCallActive) viewModel.stopVoiceCall() else viewModel.stopVoiceInput()
+        }
+    }
 
     // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置。
     // 必须放在下面三个全屏浮层的 early return 之前：从供应商编辑页 pop 回来时这里不重建，位置才不丢。
@@ -970,7 +984,7 @@ private fun PageContent(
             } else {
                 BotVoiceScreen(
                     bot = bot,
-                    cloudVoice = state.voice.engine == com.qiqi.agent.voice.VoiceEngine.EDGE,
+                    cloudVoice = state.voice.engine != com.qiqi.agent.voice.VoiceEngine.SYSTEM,
                     onBack = viewModel::back,
                     onVoiceToggle = { viewModel.setBotVoiceEnabled(bot.id, it) },
                     onPickVoice = { viewModel.setBotVoice(bot.id, it) },
@@ -1080,7 +1094,13 @@ private fun PageContent(
 
         Screen.Voice -> VoiceScreen(
             settings = state.voice,
+            catalogBusy = state.voiceCatalogBusy,
+            catalogMessage = state.voiceCatalogMessage,
             onChange = viewModel::updateVoice,
+            onAddProvider = viewModel::addVoiceProvider,
+            onRemoveProvider = viewModel::removeVoiceProvider,
+            onRefreshModels = viewModel::refreshVoiceModels,
+            onRefreshVoices = viewModel::refreshVoiceOptions,
             onBack = viewModel::back,
             onPreview = viewModel::previewVoice,
         )
@@ -1320,6 +1340,20 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
             state.toast?.let { ToastBar(it, onDismiss = viewModel::dismissToast) }
 
+            if (state.voiceRecognitionActive || state.voiceCallActive || state.voiceCallError != null || state.voiceInputMessage != null) {
+                VoiceStatusBar(
+                    active = state.voiceCallActive,
+                    listening = state.voiceRecognitionActive,
+                    phase = state.voiceCallPhase,
+                    partial = state.voiceRecognitionPartial,
+                    message = state.voiceInputMessage,
+                    error = state.voiceCallError,
+                    onRetry = viewModel::retryVoiceCall,
+                    onStop = viewModel::stopVoiceCall,
+                    onDismiss = viewModel::stopVoiceInput,
+                )
+            }
+
             OverlayBar(
                 needsOverlay = state.capabilities.canControlScreen && !state.canFloat,
                 onOverlay = viewModel::openOverlaySettings,
@@ -1331,6 +1365,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                 onMenuOpenChange = { composerMenuOpen = it },
                 onChange = viewModel::updateInput,
                 onSend = viewModel::send,
+                onVoiceInput = viewModel::startVoiceInput,
                 onRemoveAttachment = viewModel::removeAttachment,
                 onClearQuote = viewModel::clearQuote,
                 onPickConversation = viewModel::pickQuoteConversation,
@@ -1360,6 +1395,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     ComposerAction.PHOTO -> viewModel.pickPhoto()
                     ComposerAction.FILE -> viewModel.pickFile()
                     ComposerAction.QUOTE -> viewModel.beginConversationMention()
+                    ComposerAction.VOICE_CALL -> viewModel.startVoiceCall()
                     // 技能与应用都是二级面板，不会走到这里
                     ComposerAction.SKILLS -> Unit
                     ComposerAction.APPS -> Unit
@@ -2784,12 +2820,6 @@ internal fun formatClock(at: Long): String {
     return "$period $display:${time.minute.toString().padStart(2, '0')}"
 }
 
-/**
- * 消息展示。
- *
- * 助手消息不套气泡——直接排在背景上，行高放宽。
- * 用户消息用浅色圆角块区分，工具消息压成小字，避免抢注意力。
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItem(
@@ -2973,12 +3003,11 @@ private fun MessageItem(
                     if (clips.isNotEmpty() || attachments.items.isNotEmpty()) {
                         val body = AudioDetector.stripAudioMarkup(attachments.text).trim()
                         if (body.isNotBlank()) {
-                            Text(
-                                text = remember(body) { MarkdownText.render(compactBlankLines(body)) },
-                                fontSize = look.sp(16f),
-                                lineHeight = look.sp(26f),
-                                color = if (message.isError) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onBackground,
+                            AssistantText(
+                                text = body,
+                                isError = message.isError,
+                                look = look,
+                                selecting = selectingText,
                             )
                         }
                         clips.forEach { clip ->
@@ -3002,7 +3031,7 @@ private fun MessageItem(
                         AssistantText(
                             text = message.text.ifBlank {
                                 if (message.reasoning.isBlank()) "…" else ""
-                            }.let { compactBlankLines(it) },
+                            },
                             isError = message.isError,
                             look = look,
                             selecting = selectingText,
@@ -3032,25 +3061,69 @@ private fun MessageItem(
     }
 }
 
-/**
- * 把助手回复按段落拆开：空行分段，段内的换行并成空格。
- *
- * BotHub 的回复是一条气泡一段（旁白一段、台词一段、选项列表一段），
- * 整段塞进一个气泡会变成一大坨，也失去了「一句一句说」的节奏。
- * 列表（以 - * 数字开头）保持段内换行，不并成一行。
- */
-internal fun assistantParagraphs(text: String): List<String> =
-    text.trim().split(Regex("\\n\\s*\\n+"))
-        .map { paragraph ->
-            val lines = paragraph.trim().lines()
-            val isList = lines.any { line ->
-                val t = line.trimStart()
-                t.startsWith("- ") || t.startsWith("* ") || Regex("^\\d+[.、)]").containsMatchIn(t)
-            }
-            if (isList) lines.joinToString("\n")
-            else lines.joinToString(" ") { it.trim() }.trim()
+internal fun assistantParagraphs(text: String): List<String> {
+    val lines = text.replace("\r\n", "\n").replace('\r', '\n')
+        .replace('\u2028', '\n').replace('\u2029', '\n').lines()
+    val bubbles = mutableListOf<String>()
+    val block = mutableListOf<String>()
+    val listItem = Regex("^([-*+]\\s+|\\d+[.、)]\\s*)")
+    val codeFence = Regex("^(`{3,}|~{3,}).*$")
+    val tableSeparator = Regex("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$")
+    var blockKind: Char? = null
+    var fence: Char? = null
+    var fenceLength = 0
+
+    fun flushBlock() {
+        if (block.isNotEmpty()) {
+            block.joinToString("\n").trimEnd().takeIf { it.isNotBlank() }?.let(bubbles::add)
+            block.clear()
         }
-        .filter { it.isNotBlank() }
+        blockKind = null
+    }
+
+    lines.forEachIndexed { index, line ->
+        val trimmed = line.trim()
+        val opening = codeFence.matchEntire(trimmed)?.groupValues?.get(1)
+        when {
+            fence != null -> {
+                block += line
+                if (trimmed.length >= fenceLength && trimmed.all { it == fence }) {
+                    fence = null
+                    flushBlock()
+                }
+            }
+            opening != null -> {
+                flushBlock()
+                fence = opening.first()
+                fenceLength = opening.length
+                block += line
+            }
+            trimmed.isEmpty() -> if (blockKind == 'c') block += line else flushBlock()
+            else -> {
+                val kind = when {
+                    listItem.containsMatchIn(trimmed) -> '-'
+                    trimmed.startsWith('>') -> '>'
+                    trimmed.startsWith('|') || ('|' in trimmed && (blockKind == '|'
+                        || lines.getOrNull(index + 1)?.trim()?.matches(tableSeparator) == true)) -> '|'
+                    blockKind == null && (line.startsWith("    ") || line.startsWith('\t')) -> 'c'
+                    else -> null
+                }
+                if (kind != null) {
+                    if (blockKind != kind) flushBlock()
+                    blockKind = kind
+                    block += line
+                } else if (blockKind != null && (line.startsWith("  ") || line.startsWith('\t'))) {
+                    block += line
+                } else {
+                    flushBlock()
+                    bubbles += trimmed
+                }
+            }
+        }
+    }
+    flushBlock()
+    return bubbles
+}
 
 /** 点开图片：黑底全屏看大图，点任意处关闭。 */
 @Composable
@@ -3081,12 +3154,6 @@ private fun ImagePreviewDialog(dataUrl: String, onDismiss: () -> Unit) {
     }
 }
 
-/**
- * AI 正文。
- *
- * 两种样式：「简约」直接排在背景上；「气泡」按段落各套一层浅色圆角块。
- * 气泡模式下把内边距调窄，否则同一段文字会明显变矮、行距也变挤。
- */
 @Composable
 private fun AssistantText(
     text: String,
@@ -3099,30 +3166,29 @@ private fun AssistantText(
 
     if (look.messageStyle == com.qiqi.agent.data.MessageStyle.BUBBLE) {
         val paragraphs = remember(text) { assistantParagraphs(text) }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            paragraphs.forEach { paragraph ->
-                val rendered = remember(paragraph) { MarkdownText.render(paragraph) }
-                // 左上角收窄，与用户气泡方向相反
-                Surface(
-                    color = assistantBubbleColor(),
-                    shape = AssistantBubbleShape,
-                    modifier = Modifier.widthIn(max = 320.dp),
-                ) {
-                    val body: @Composable () -> Unit = {
+        val content: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                paragraphs.forEach { paragraph ->
+                    val rendered = remember(paragraph) { MarkdownText.render(paragraph) }
+                    Surface(
+                        color = assistantBubbleColor(),
+                        shape = AssistantBubbleShape,
+                        modifier = Modifier.widthIn(max = 320.dp),
+                    ) {
                         Text(
                             text = rendered,
                             fontSize = look.sp(16f),
-                            lineHeight = look.sp(26f),
+                            lineHeight = look.sp(24f),
                             color = color,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    if (selecting) SelectionContainer { body() } else body()
                 }
             }
         }
+        if (selecting) SelectionContainer { content() } else content()
     } else {
-        val rendered = remember(text) { MarkdownText.render(text) }
+        val rendered = remember(text) { MarkdownText.render(compactBlankLines(text)) }
         val body: @Composable () -> Unit = {
             Text(
                 text = rendered,
@@ -4173,6 +4239,7 @@ private fun Composer(
     onMenuOpenChange: (Boolean) -> Unit,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
+    onVoiceInput: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onClearQuote: () -> Unit,
     onPickConversation: (String) -> Unit,
@@ -4348,6 +4415,12 @@ private fun Composer(
                     val hasContent = typed.isNotBlank() || state.attachments.isNotEmpty() ||
                         ConversationReferences.active(typed, state.referencedConversations).isNotEmpty()
                     val canSend = hasContent && !state.preparingSend
+
+                    if (!hasContent && !state.preparingSend && !state.voiceCallActive && !state.voiceRecognitionActive) {
+                        CircleButton(onClick = onVoiceInput, size = 34.dp) {
+                            QiIcon(QiIcon.Mic, size = 17.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
 
                     // 输入栏右侧常驻上下文圆环：空输入时只有它，有内容时和发送键并排。
                     Box(

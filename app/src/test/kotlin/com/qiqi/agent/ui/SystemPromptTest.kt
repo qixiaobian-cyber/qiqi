@@ -15,7 +15,11 @@ class SystemPromptTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private fun build(planMode: Boolean = false, goal: String? = null): String {
+    private fun build(
+        planMode: Boolean = false,
+        goal: String? = null,
+        bubbleReplies: Boolean = false,
+    ): String {
         val root: File = tmp.newFolder()
         return SystemPrompt.build(
             memory = MemoryStore(File(root, "MEMORY.md")),
@@ -24,7 +28,16 @@ class SystemPromptTest {
             deviceControlEnabled = false,
             planMode = planMode,
             goal = goal,
+            bubbleReplies = bubbleReplies,
         )
+    }
+
+    @Test
+    fun `气泡回复提示仅在聊天页请求时注入`() {
+        assertFalse(build().contains("气泡聊天回复"))
+        val prompt = build(bubbleReplies = true)
+        assertTrue(prompt.contains("每个独立的发言、动作或旁白单独写在一行"))
+        assertTrue(prompt.contains("代码块必须保持内部结构与换行"))
     }
 
     @Test

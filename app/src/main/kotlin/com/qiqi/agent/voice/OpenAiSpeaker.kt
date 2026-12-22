@@ -89,29 +89,26 @@ class OpenAiSpeaker(context: Context) {
 
     private suspend fun synthesizeOne(text: String, settings: VoiceSettings): ByteArray? =
         withContext(Dispatchers.IO) {
-            val base = settings.openaiBaseUrl.trim().trimEnd('/')
-            if (base.isEmpty()) {
+            val profile = settings.activeVoiceProvider
+            if (profile.baseUrl.isBlank()) {
                 error = "没有填写语音服务地址"
                 return@withContext null
             }
-            val url = if (base.endsWith("/audio/speech")) base else "$base/audio/speech"
+            val url = VoiceCatalogClient.endpoint(profile.baseUrl, profile.speechPath)
             val body = JSONObject().apply {
-                put("model", settings.openaiModel.ifBlank { "tts-1" })
-                put("voice", settings.openaiVoice.ifBlank { "alloy" })
+                put("model", profile.model.ifBlank { "tts-1" })
+                put("voice", profile.voice.ifBlank { "alloy" })
                 put("input", text)
-                put("response_format", "mp3")
+                put("response_format", profile.responseFormat.ifBlank { "mp3" })
                 put("speed", settings.rate.toDouble().coerceIn(0.25, 4.0))
-                if (settings.openaiInstructions.isNotBlank()) {
-                    put("instructions", settings.openaiInstructions.trim())
+                if (profile.instructions.isNotBlank()) {
+                    put("instructions", profile.instructions.trim())
                 }
             }
             val request = Request.Builder()
                 .url(url)
                 .header("Content-Type", "application/json")
-                .apply {
-                    val key = settings.openaiApiKey.trim()
-                    if (key.isNotEmpty()) header("Authorization", "Bearer $key")
-                }
+                .apply { VoiceCatalogClient.applyHeaders(this, profile) }
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
             try {

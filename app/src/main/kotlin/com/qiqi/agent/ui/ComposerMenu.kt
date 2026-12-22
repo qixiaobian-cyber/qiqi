@@ -77,6 +77,7 @@ internal enum class ComposerAction(val label: String) {
     QUOTE("引用对话"),
     SKILLS("技能"),
     APPS("应用"),
+    VOICE_CALL("语音通话"),
 }
 
 /**
@@ -635,6 +636,21 @@ private fun MenuIcon(action: ComposerAction, tint: Color) {
                         )
                     }
                 }
+            }
+
+            ComposerAction.VOICE_CALL -> {
+                val capsule = Path().apply {
+                    moveTo(w * 0.28f, h * 0.16f)
+                    lineTo(w * 0.16f, h * 0.25f)
+                    cubicTo(w * 0.14f, h * 0.58f, w * 0.42f, h * 0.86f, w * 0.73f, h * 0.84f)
+                    lineTo(w * 0.84f, h * 0.70f)
+                    lineTo(w * 0.65f, h * 0.54f)
+                    lineTo(w * 0.51f, h * 0.66f)
+                    cubicTo(w * 0.39f, h * 0.60f, w * 0.33f, h * 0.51f, w * 0.29f, h * 0.38f)
+                    lineTo(w * 0.42f, h * 0.27f)
+                    close()
+                }
+                drawPath(capsule, tint, style = line)
             }
         }
     }

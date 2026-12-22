@@ -8,10 +8,10 @@ import java.time.ZoneId
 class MessagePresentationTest {
 
     @Test
-    fun `助手段落气泡按空行拆分并合并普通换行`() {
+    fun `普通聊天每次换行都拆成独立气泡`() {
         assertEquals(
-            listOf("第一段 第一段续句", "第二段"),
-            assistantParagraphs("第一段\n第一段续句\n\n第二段"),
+            listOf("第一句", "第二句", "第三句"),
+            assistantParagraphs("第一句\n第二句\n\n第三句"),
         )
     }
 
@@ -26,6 +26,81 @@ class MessagePresentationTest {
     @Test
     fun `空白段落会被丢弃`() {
         assertEquals(listOf("内容"), assistantParagraphs("\n内容\n\n  \n"))
+    }
+
+    @Test
+    fun `截图中的两句回复各自成泡`() {
+        assertEquals(
+            listOf("（抬头看你 眼睛弯起来）嗯 怎么了宝宝", "过来一点 别站那么远"),
+            assistantParagraphs("（抬头看你 眼睛弯起来）嗯 怎么了宝宝\n过来一点 别站那么远"),
+        )
+    }
+
+    @Test
+    fun `代码块的空行缩进和换行保持原样`() {
+        val code = "```kotlin\nval first = 1\n\n    println(first)\n```"
+        assertEquals(
+            listOf("运行这段", code, "再告诉我结果"),
+            assistantParagraphs("运行这段\n$code\n再告诉我结果"),
+        )
+    }
+
+    @Test
+    fun `流式中尚未闭合的代码块仍是一条`() {
+        val code = "```kotlin\nval first = 1\n\n    println(first)"
+        assertEquals(listOf("示例", code), assistantParagraphs("示例\n$code"))
+    }
+
+    @Test
+    fun `波浪线代码围栏内的反引号不会提前结束代码块`() {
+        val code = "~~~markdown\n```text\n示例\n```\n~~~"
+        assertEquals(listOf(code, "好了"), assistantParagraphs("$code\n好了"))
+    }
+
+    @Test
+    fun `较短围栏不会结束较长围栏`() {
+        val code = "````markdown\n```\n示例\n```\n````"
+        assertEquals(listOf(code, "好了"), assistantParagraphs("$code\n好了"))
+    }
+
+    @Test
+    fun `列表前后的聊天独立而列表和续行保持完整`() {
+        val list = "1. 第一项\n   第一项说明\n2. 第二项"
+        assertEquals(listOf("选一个", list, "你喜欢哪个"), assistantParagraphs("选一个\n$list\n你喜欢哪个"))
+    }
+
+    @Test
+    fun `缩进代码块保持整块`() {
+        val code = "    val answer = 42\n    println(answer)"
+        assertEquals(listOf("说明", code, "结束"), assistantParagraphs("说明\n$code\n结束"))
+    }
+
+    @Test
+    fun `缩进代码块里的空行也保持整块`() {
+        val code = "    val answer = 42\n\n        println(answer)"
+        assertEquals(listOf("说明", code, "结束"), assistantParagraphs("说明\n$code\n结束"))
+    }
+
+    @Test
+    fun `表格和引用各自保持完整`() {
+        val table = "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 2 |"
+        val quote = "> 第一行\n> 第二行"
+        assertEquals(listOf("清单", table, quote, "完毕"), assistantParagraphs("清单\n$table\n$quote\n完毕"))
+    }
+
+    @Test
+    fun `兼容不同换行符且忽略空白消息`() {
+        assertEquals(
+            listOf("第一句", "第二句", "第三句", "第四句", "第五句"),
+            assistantParagraphs(" 第一句 \r\n第二句\r第三句\u2028第四句\u2029第五句\n  \n"),
+        )
+        assertEquals(emptyList<String>(), assistantParagraphs(" \r\n\t\n"))
+    }
+
+    @Test
+    fun `单行内容不按视觉宽度或空格硬拆`() {
+        val text = "hello world （笑着看你）要早点休息"
+        assertEquals(listOf(text), assistantParagraphs(text))
     }
 
     private fun at(hour: Int, minute: Int): Long =

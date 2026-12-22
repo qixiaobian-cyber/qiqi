@@ -36,6 +36,25 @@ class ContextCompressTest {
     }
 
     @Test
+    fun `second compression starts after the existing absolute summary watermark`() {
+        val firstHistory = (0 until 4).flatMap { listOf(user("u$it"), assistant("a$it")) }
+        val first = ContextCompress.split(firstHistory, keep = 4) ?: error("should split")
+        assertEquals(4, first.upTo)
+        assertEquals(firstHistory.take(4), first.summarized)
+
+        val fullHistory = firstHistory + (4 until 8).flatMap { listOf(user("u$it"), assistant("a$it")) }
+        val second = ContextCompress.split(fullHistory, keep = 4, startIndex = first.upTo)
+            ?: error("should split newly added messages")
+        assertEquals(12, second.upTo)
+        assertEquals(fullHistory.subList(4, 12), second.summarized)
+        assertEquals(fullHistory.subList(12, 16), second.kept)
+
+        val applied = ContextCompress.apply(fullHistory, "摘要", second.upTo)
+        assertEquals(5, applied.size)
+        assertEquals(fullHistory.subList(12, 16), applied.drop(1))
+    }
+
+    @Test
     fun `split backs off so a tool result stays with its assistant`() {
         // keep 正好落在发起工具调用的那条助手消息上，切点必须往前挪到 user
         val messages = listOf(user("a"), assistant("b"), user("c")) +
@@ -79,11 +98,17 @@ class ContextCompressTest {
     }
 
     @Test
-    fun `apply clamps a stale offset instead of crashing`() {
+    fun `apply ignores a stale watermark instead of dropping the full history`() {
         val messages = listOf(user("a"), assistant("b"))
-        val applied = ContextCompress.apply(messages, "摘要", upTo = 99)
-        assertEquals(1, applied.size)
-        assertTrue(applied.single() is Message.User)
+        assertEquals(messages, ContextCompress.apply(messages, "摘要", upTo = 99))
+    }
+
+    @Test
+    fun `restore clears a watermark that exceeds the stored history`() {
+        assertEquals(ContextCompress.SummaryState("摘要", 2), ContextCompress.restore("摘要", 2, 3))
+        assertEquals(ContextCompress.SummaryState(null, 0), ContextCompress.restore("摘要", 4, 3))
+        assertEquals(ContextCompress.SummaryState(null, 0), ContextCompress.restore("摘要", 2, 3, watermarkVersion = 0))
+        assertEquals(ContextCompress.SummaryState(null, 0), ContextCompress.restore(null, 2, 3))
     }
 
     @Test

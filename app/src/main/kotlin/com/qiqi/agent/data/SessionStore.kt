@@ -84,6 +84,7 @@ data class StoredSession(
     val contextSummary: String? = null,
     /** 已经压进摘要的前多少条消息（不含系统提示）。 */
     val summaryUpTo: Int = 0,
+    val summaryWatermarkVersion: Int = 0,
     /** 群聊会话属于哪个群；null 表示单聊。 */
     val groupId: String? = null,
 ) {

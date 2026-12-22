@@ -94,7 +94,12 @@ import com.qiqi.agent.ui.theme.AppearanceHolder
 import com.qiqi.agent.voice.EdgeSpeaker
 import com.qiqi.agent.voice.SpeakTool
 import com.qiqi.agent.voice.Speaker
+import com.qiqi.agent.voice.VoiceCallPhase
+import com.qiqi.agent.voice.VoiceCatalogClient
 import com.qiqi.agent.voice.VoiceEngine
+import com.qiqi.agent.voice.VoiceModelOption
+import com.qiqi.agent.voice.VoiceOption
+import com.qiqi.agent.voice.VoiceProviderProfile
 import com.qiqi.agent.voice.VoiceSettings
 import com.qiqi.agent.voice.VoiceStore
 import com.qiqi.agent.voice.VoiceSynth
@@ -453,6 +458,7 @@ data class ChatUiState(
     val contextSummary: String? = null,
     /** 已压进摘要的消息条数（不含系统提示）。 */
     val summaryUpTo: Int = 0,
+    val summaryWatermarkVersion: Int = 0,
     val compressing: Boolean = false,
     /** 非空时说明本轮上下文会超过模型窗口，等用户决定。 */
     val contextGuard: ContextGuardInfo? = null,
@@ -587,6 +593,15 @@ data class ChatUiState(
     val envValueDraft: String = "",
     /** 语音播报设置。 */
     val voice: VoiceSettings = VoiceSettings(),
+    val voiceCatalogBusy: String? = null,
+    val voiceCatalogMessage: String? = null,
+    val voiceRecognitionActive: Boolean = false,
+    val voiceRecognitionRequestId: Int = 0,
+    val voiceRecognitionPartial: String = "",
+    val voiceInputMessage: String? = null,
+    val voiceCallActive: Boolean = false,
+    val voiceCallPhase: VoiceCallPhase = VoiceCallPhase.IDLE,
+    val voiceCallError: String? = null,
     /** 正在朗读的消息 id，用于把按钮变成停止。 */
     val speakingMessageId: String? = null,
     /** 已安装技能。 */
@@ -634,7 +649,7 @@ data class ChatUiState(
     /** 自定义环境变量。 */
     val envVars: List<EnvVar> = emptyList(),
     /** 外观设置。与主题单例保持同步。 */
-    val appearance: AppearanceSettings = AppearanceSettings(),
+    val appearance: AppearanceSettings = AppearanceHolder.current,
     /** 通用设置：上下文长度、预算与交互开关。 */
     val general: GeneralSettings = GeneralSettings(),
     /** 立即复盘的运行状态与结果提示。 */
@@ -880,6 +895,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val soulStore = com.qiqi.agent.persona.SoulStore(File(app.filesDir, "SOUL.md"))
     private val searchStore = com.qiqi.agent.browser.SearchStore(app)
     private val voiceStore = VoiceStore(app)
+    private val voiceCatalogClient = VoiceCatalogClient()
     private val speaker = Speaker(app)
     private val voiceSynth = VoiceSynth(app)
     private val edgeSpeaker = EdgeSpeaker(app)
@@ -1697,7 +1713,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun compressThenSend() {
         if (_state.value.compressing) return
         val messages = history.filterNot { it is Message.System }
-        val split = ContextCompress.split(messages)
+        val split = ContextCompress.split(messages, startIndex = _state.value.summaryUpTo)
         if (split == null || fastModel() == null) {
             _state.update {
                 it.copy(contextGuard = null, toast = "没法压缩（对话还短或没配快速模型），只能直接发或取消")
@@ -1715,7 +1731,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     compressing = false,
                     contextSummary = summary,
-                    summaryUpTo = it.summaryUpTo + split.summarized.size,
+                    summaryUpTo = split.upTo,
+                    summaryWatermarkVersion = ContextCompress.SUMMARY_WATERMARK_VERSION,
                 )
             }
             refreshContextUsage()
@@ -1733,7 +1750,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val messages = history.filterNot { it is Message.System }
-        val split = ContextCompress.split(messages)
+        val split = ContextCompress.split(messages, startIndex = state.summaryUpTo)
         if (split == null) {
             _state.update { it.copy(contextSheetOpen = false, toast = "对话还短，暂时不用压缩") }
             return
@@ -1756,7 +1773,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     compressing = false,
                     contextSummary = summary,
-                    summaryUpTo = it.summaryUpTo + split.summarized.size,
+                    summaryUpTo = split.upTo,
+                    summaryWatermarkVersion = ContextCompress.SUMMARY_WATERMARK_VERSION,
                     toast = "已把 ${split.summarized.size} 条消息压成摘要",
                 )
             }
@@ -1826,7 +1844,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = runCatching {
                 val current = sessionStore.load(sessionId) ?: error("主对话不存在")
                 val saved = sessionStore.save(
-                    current.copy(messages = emptyList(), contextSummary = null, summaryUpTo = 0),
+                    current.copy(
+                        messages = emptyList(),
+                        contextSummary = null,
+                        summaryUpTo = 0,
+                        summaryWatermarkVersion = 0,
+                    ),
                 )
                 historyIndex.indexSession(saved)
 
@@ -1866,6 +1889,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         quotePickerOpen = false,
                         contextSummary = null,
                         summaryUpTo = 0,
+                        summaryWatermarkVersion = 0,
                         sessions = sessionStore.listSessions(),
                         toast = "聊天记录已清空",
                     )
@@ -1949,6 +1973,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 selectingTextId = if (it.selectingTextId == id) null else it.selectingTextId,
                 contextSummary = if (index < it.summaryUpTo) null else it.contextSummary,
                 summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
+                summaryWatermarkVersion = if (index < it.summaryUpTo) 0 else it.summaryWatermarkVersion,
             )
         }
         // 历史里 system 不占界面位置，按可见序列找到真实下标；不能用对象相等，
@@ -2011,6 +2036,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 messages = messages.take(index + 1),
+                contextSummary = if (index < it.summaryUpTo) null else it.contextSummary,
+                summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
+                summaryWatermarkVersion = if (index < it.summaryUpTo) 0 else it.summaryWatermarkVersion,
                 error = null,
                 input = message.inputText ?: message.text,
                 referencedConversations = message.conversationRefs,
@@ -2068,6 +2096,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 messages = messages.take(index),
+                contextSummary = if (index < it.summaryUpTo) null else it.contextSummary,
+                summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
+                summaryWatermarkVersion = if (index < it.summaryUpTo) 0 else it.summaryWatermarkVersion,
                 input = message.inputText ?: message.text,
                 referencedConversations = message.conversationRefs,
                 error = null,
@@ -3952,7 +3983,191 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateVoice(settings: VoiceSettings) {
         voiceStore.save(settings)
-        _state.update { it.copy(voice = settings) }
+        _state.update { it.copy(voice = settings, voiceCatalogMessage = null) }
+    }
+
+    fun addVoiceProvider() {
+        val settings = _state.value.voice
+        val profile = VoiceProviderProfile.custom(settings.voiceProviders.size + 1)
+        updateVoice(
+            settings.copy(
+                engine = VoiceEngine.OPENAI,
+                voiceProviders = settings.voiceProviders + profile,
+                activeVoiceProviderId = profile.id,
+            ),
+        )
+    }
+
+    fun removeVoiceProvider(id: String) {
+        val settings = _state.value.voice
+        val remaining = settings.voiceProviders.filterNot { it.id == id }
+        if (remaining.isEmpty()) return
+        updateVoice(
+            settings.copy(
+                voiceProviders = remaining,
+                activeVoiceProviderId = if (settings.activeVoiceProviderId == id) remaining.first().id
+                else settings.activeVoiceProviderId,
+            ),
+        )
+    }
+
+    fun refreshVoiceModels() {
+        val profile = _state.value.voice.activeVoiceProvider
+        viewModelScope.launch {
+            _state.update { it.copy(voiceCatalogBusy = "models", voiceCatalogMessage = null) }
+            val result = voiceCatalogClient.fetchModels(profile)
+            val current = _state.value.voice
+            val index = current.voiceProviders.indexOfFirst { it.id == profile.id }
+            if (index >= 0 && current.voiceProviders[index].baseUrl == profile.baseUrl) {
+                if (result.value != null) {
+                    val providers = current.voiceProviders.toMutableList()
+                    providers[index] = providers[index].copy(models = result.value)
+                    updateVoice(current.copy(voiceProviders = providers))
+                    _state.update {
+                        it.copy(voiceCatalogBusy = null, voiceCatalogMessage = if (result.value.isEmpty()) "目录返回成功，但没有可显示的模型。模型 ID 仍可手动输入。" else null)
+                    }
+                } else {
+                    _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = result.error ?: "模型目录读取失败") }
+                }
+            } else {
+                _state.update { it.copy(voiceCatalogBusy = null) }
+            }
+        }
+    }
+
+    fun refreshVoiceOptions() {
+        val profile = _state.value.voice.activeVoiceProvider
+        viewModelScope.launch {
+            _state.update { it.copy(voiceCatalogBusy = "voices", voiceCatalogMessage = null) }
+            val result = voiceCatalogClient.fetchVoices(profile)
+            val current = _state.value.voice
+            val index = current.voiceProviders.indexOfFirst { it.id == profile.id }
+            if (index >= 0 && current.voiceProviders[index].baseUrl == profile.baseUrl) {
+                if (result.value != null) {
+                    val providers = current.voiceProviders.toMutableList()
+                    providers[index] = providers[index].copy(voices = result.value)
+                    updateVoice(current.copy(voiceProviders = providers))
+                    _state.update {
+                        it.copy(voiceCatalogBusy = null, voiceCatalogMessage = if (result.value.isEmpty()) "目录返回成功，但没有可显示的音色。音色 ID 仍可手动输入。" else null)
+                    }
+                } else {
+                    _state.update { it.copy(voiceCatalogBusy = null, voiceCatalogMessage = result.error ?: "音色目录读取失败") }
+                }
+            } else {
+                _state.update { it.copy(voiceCatalogBusy = null) }
+            }
+        }
+    }
+
+    fun startVoiceInput() {
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                voiceRecognitionActive = true,
+                voiceRecognitionRequestId = it.voiceRecognitionRequestId + 1,
+                voiceRecognitionPartial = "",
+                voiceInputMessage = null,
+                voiceCallActive = false,
+                voiceCallPhase = VoiceCallPhase.LISTENING,
+                voiceCallError = null,
+            )
+        }
+    }
+
+    fun startVoiceCall() {
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                voiceCallActive = true,
+                voiceCallPhase = VoiceCallPhase.LISTENING,
+                voiceCallError = null,
+                voiceRecognitionActive = true,
+                voiceRecognitionRequestId = it.voiceRecognitionRequestId + 1,
+                voiceRecognitionPartial = "",
+                voiceInputMessage = null,
+            )
+        }
+    }
+
+    fun retryVoiceCall() {
+        _state.update {
+            if (!it.voiceCallActive) it else it.copy(
+                voiceCallPhase = VoiceCallPhase.LISTENING,
+                voiceCallError = null,
+                voiceRecognitionActive = true,
+                voiceRecognitionRequestId = it.voiceRecognitionRequestId + 1,
+                voiceRecognitionPartial = "",
+            )
+        }
+    }
+
+    fun stopVoiceInput() {
+        _state.update {
+            it.copy(
+                voiceRecognitionActive = false,
+                voiceRecognitionPartial = "",
+                voiceInputMessage = null,
+                voiceCallActive = false,
+                voiceCallPhase = VoiceCallPhase.IDLE,
+                voiceCallError = null,
+            )
+        }
+    }
+
+    fun stopVoiceCall() {
+        val running = _state.value.isRunning || _state.value.preparingSend
+        stopVoiceInput()
+        stopSpeaking()
+        if (running) cancelRun()
+    }
+
+    fun onVoiceRecognitionPartial(text: String) {
+        _state.update {
+            if (it.voiceRecognitionActive) it.copy(voiceRecognitionPartial = text) else it
+        }
+    }
+
+    fun onVoiceRecognitionResult(text: String) {
+        if (!_state.value.voiceRecognitionActive) return
+        val recognized = text.trim()
+        val isCall = _state.value.voiceCallActive
+        if (recognized.isBlank()) {
+            _state.update {
+                it.copy(
+                    voiceRecognitionActive = false,
+                    voiceCallPhase = if (isCall) VoiceCallPhase.ERROR else VoiceCallPhase.IDLE,
+                    voiceCallError = if (isCall) "没有识别到内容，再试一次。" else null,
+                    voiceInputMessage = if (isCall) null else "没有识别到内容，再试一次。",
+                    voiceRecognitionPartial = "",
+                )
+            }
+            return
+        }
+        updateInput(recognized)
+        _state.update {
+            it.copy(
+                voiceRecognitionActive = false,
+                voiceRecognitionPartial = "",
+                voiceInputMessage = if (isCall) null else "已填入输入框",
+                voiceCallPhase = if (isCall) VoiceCallPhase.THINKING else VoiceCallPhase.IDLE,
+                voiceCallError = null,
+            )
+        }
+        if (isCall) send()
+    }
+
+    fun onVoiceRecognitionError(message: String) {
+        if (!_state.value.voiceRecognitionActive) return
+        val isCall = _state.value.voiceCallActive
+        _state.update {
+            it.copy(
+                voiceRecognitionActive = false,
+                voiceRecognitionPartial = "",
+                voiceInputMessage = if (isCall) null else message,
+                voiceCallPhase = if (isCall) VoiceCallPhase.ERROR else VoiceCallPhase.IDLE,
+                voiceCallError = if (isCall) message else null,
+            )
+        }
     }
 
     fun voiceError(): String? = openAiSpeaker.error ?: edgeSpeaker.error ?: speaker.error
@@ -4422,6 +4637,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 contextUsage = null,
                 contextSummary = null,
                 summaryUpTo = 0,
+                summaryWatermarkVersion = 0,
                 compressing = false,
                 restoringSession = false,
             )
@@ -4443,6 +4659,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val session = sessionStore.load(id) ?: return
         // 旧版本把系统提示词也存进了会话，别把它当消息显示
         val visible = session.messages.filterNot { it.role == "system" }
+        val summary = ContextCompress.restore(
+            session.contextSummary,
+            session.summaryUpTo,
+            visible.size,
+            session.summaryWatermarkVersion,
+        )
         // 记下当前停留的会话，下次启动直接回到这里
         welcomePrefs.edit().putString(KEY_LAST_SESSION, id).apply()
         com.qiqi.agent.life.AppState.activeSessionId = id
@@ -4469,8 +4691,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 sessions = sessionStore.listSessions(),
                 planMode = session.planMode,
                 goal = session.goal,
-                contextSummary = session.contextSummary,
-                summaryUpTo = session.summaryUpTo,
+                contextSummary = summary.text,
+                summaryUpTo = summary.upTo,
+                summaryWatermarkVersion = if (summary.text == null) 0
+                else ContextCompress.SUMMARY_WATERMARK_VERSION,
                 compressing = false,
                 attachments = emptyList(),
                 quote = null,
@@ -4525,6 +4749,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val id = welcomePrefs.getString(KEY_LAST_SESSION, null) ?: return
         val session = sessionStore.loadNow(id) ?: return
         val visible = session.messages.filterNot { it.role == "system" }
+        val summary = ContextCompress.restore(
+            session.contextSummary,
+            session.summaryUpTo,
+            visible.size,
+            session.summaryWatermarkVersion,
+        )
         com.qiqi.agent.life.AppState.activeSessionId = id
         com.qiqi.agent.life.AppState.activeBotId = session.botId
         history.clear()
@@ -4536,8 +4766,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 messages = toUiMessages(session),
                 planMode = session.planMode,
                 goal = session.goal,
-                contextSummary = session.contextSummary,
-                summaryUpTo = session.summaryUpTo,
+                contextSummary = summary.text,
+                summaryUpTo = summary.upTo,
+                summaryWatermarkVersion = if (summary.text == null) 0
+                else ContextCompress.SUMMARY_WATERMARK_VERSION,
                 restoringSession = false,
             )
         }
@@ -5910,6 +6142,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             botPrompt = bot?.let { renderBotPrompt(it) },
             planMode = state.planMode,
             goal = state.goal,
+            bubbleReplies = state.appearance.messageStyle == com.qiqi.agent.data.MessageStyle.BUBBLE,
         )
         val messages = trimHistory(
             ContextCompress.apply(sourceHistory, state.contextSummary, state.summaryUpTo),
@@ -6497,7 +6730,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val target = if (group == null) chatTarget() else null
         if (group == null && target == null) {
             _state.update {
-                it.copy(error = "当前 Bot 没有可用模型。请检查 Bot 绑定的供应商、模型和 API Key。")
+                it.copy(
+                    error = "当前 Bot 没有可用模型。请检查 Bot 绑定的供应商、模型和 API Key。",
+                    voiceCallActive = false,
+                    voiceRecognitionActive = false,
+                    voiceCallPhase = if (it.voiceCallActive) VoiceCallPhase.ERROR else it.voiceCallPhase,
+                    voiceCallError = if (it.voiceCallActive) "当前 Bot 没有可用模型" else it.voiceCallError,
+                )
             }
             return
         }
@@ -6539,6 +6778,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             input = it.input.ifEmpty { source.input },
                             contextGuard = ContextGuardInfo(usage.used + incoming, usage.window, modelBody),
+                            voiceCallActive = false,
+                            voiceRecognitionActive = false,
+                            voiceCallPhase = if (it.voiceCallActive) VoiceCallPhase.ERROR else it.voiceCallPhase,
+                            voiceCallError = if (it.voiceCallActive) "上下文已满，语音通话暂停" else it.voiceCallError,
                         )
                     }
                     return@launch
@@ -6879,6 +7122,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     goal = promptState.goal,
                     groupMembers = members,
                     engineMemory = engineMemoryBlock(),
+                    bubbleReplies = promptState.appearance.messageStyle ==
+                        com.qiqi.agent.data.MessageStyle.BUBBLE,
             )
         }
         history.removeAll { it is Message.System }
@@ -7054,7 +7299,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             if (sameSession && job?.isActive == true && !runQueue.hasReplacement(job)) {
-                if (_state.value.voice.autoSpeak) speakLastAssistant()
+                val stateAfterTurn = _state.value
+                val voiceCallFailed = stateAfterTurn.error != null ||
+                    stateAfterTurn.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT }?.text.isNullOrBlank()
+                if (stateAfterTurn.voiceCallActive) {
+                    if (voiceCallFailed) {
+                        _state.update {
+                            it.copy(
+                                voiceCallPhase = VoiceCallPhase.ERROR,
+                                voiceCallError = it.error ?: "回复未完成，语音通话暂停",
+                            )
+                        }
+                    } else {
+                        _state.update { it.copy(voiceCallPhase = VoiceCallPhase.SPEAKING) }
+                        speakLastAssistant {
+                            _state.update {
+                                if (it.voiceCallActive) it.copy(
+                                    voiceCallPhase = VoiceCallPhase.LISTENING,
+                                    voiceRecognitionActive = true,
+                                    voiceRecognitionRequestId = it.voiceRecognitionRequestId + 1,
+                                    voiceRecognitionPartial = "",
+                                ) else it
+                            }
+                        }
+                    }
+                } else if (stateAfterTurn.voice.autoSpeak) {
+                    speakLastAssistant()
+                }
                 maybeAutoCapture()
             }
             }
@@ -7114,12 +7385,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 自动播报刚跑完的那条回复。工具轮里的中间文字不念，只念最后一条。 */
-    private fun speakLastAssistant() {
-        val last = _state.value.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT } ?: return
-        if (last.text.isBlank()) return
+    private fun speakLastAssistant(onDone: () -> Unit = {}) {
+        val last = _state.value.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT }
+        if (last == null || last.text.isBlank()) {
+            onDone()
+            return
+        }
         _state.update { it.copy(speakingMessageId = last.id) }
         speak(last.text) {
             _state.update { s -> if (s.speakingMessageId == last.id) s.copy(speakingMessageId = null) else s }
+            onDone()
         }
     }
 
@@ -7280,6 +7555,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 goal = _state.value.goal,
                 contextSummary = _state.value.contextSummary,
                 summaryUpTo = _state.value.summaryUpTo,
+                summaryWatermarkVersion = _state.value.summaryWatermarkVersion,
             ),
         ).let { saved ->
             // search_history 走的是这份索引，不跟着更新就搜不到刚说完的话

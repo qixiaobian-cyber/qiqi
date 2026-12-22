@@ -231,19 +231,13 @@ val UserBubbleShape = RoundedCornerShape(
     bottomEnd = 20.dp,
 )
 
-/** 助手气泡（左对齐）：左上角收窄，与用户气泡方向相反。 */
-val AssistantBubbleShape = RoundedCornerShape(
-    topStart = AppRadius.Tiny,
-    topEnd = 20.dp,
-    bottomStart = 20.dp,
-    bottomEnd = 20.dp,
-)
+/** 助手气泡：四角等圆，连续短句像独立聊天消息一样清晰分开。 */
+val AssistantBubbleShape = RoundedCornerShape(20.dp)
 
 /**
  * 气泡底色。
  *
- * 聊天页的两种气泡都不能用品牌主色：用户气泡是浅蓝，助手气泡是浅灰，
- * 对比靠明度而不是色相，黑白主题下也不会冒出突兀的蓝色。
+ * 用户气泡用浅蓝；助手气泡用白色卡片压在浅灰背景上，形成清楚的逐条消息层次。
  */
 @Composable
 fun userBubbleColor(): Color =
@@ -251,4 +245,4 @@ fun userBubbleColor(): Color =
 
 @Composable
 fun assistantBubbleColor(): Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF242424) else Color(0xFFF1F1F1)
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF242424) else Color.White

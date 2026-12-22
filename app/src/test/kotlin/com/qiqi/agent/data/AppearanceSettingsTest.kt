@@ -19,6 +19,15 @@ class AppearanceSettingsTest {
     }
 
     @Test
+    fun `旧的简约样式只在升级迁移时切换到气泡`() {
+        val previous = AppearanceSettings(messageStyle = MessageStyle.PLAIN)
+        assertEquals(MessageStyle.BUBBLE, migrateMessageStyle(previous, migrated = false).messageStyle)
+        assertEquals(MessageStyle.PLAIN, migrateMessageStyle(previous, migrated = true).messageStyle)
+        val currentChoice = AppearanceSettings(messageStyle = MessageStyle.PLAIN)
+        assertEquals(MessageStyle.PLAIN, migrateMessageStyle(currentChoice, migrated = true).messageStyle)
+    }
+
+    @Test
     fun `每个枚举都有可读标签`() {
         ThemeMode.entries.forEach { assertTrue(it.label.isNotBlank()) }
         AccentPalette.entries.forEach { assertTrue(it.label.isNotBlank()) }

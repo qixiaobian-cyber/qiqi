@@ -57,6 +57,8 @@ object SystemPrompt {
         groupMembers: List<String> = emptyList(),
         /** 记忆引擎注入块，空表示没开或这一层没东西。 */
         engineMemory: String = "",
+        /** 普通聊天页正在使用逐条气泡时，让模型输出清晰的短段落。 */
+        bubbleReplies: Boolean = false,
     ): String = sections(
         memory = memory,
         skills = skills,
@@ -71,6 +73,7 @@ object SystemPrompt {
         goal = goal,
         groupMembers = groupMembers,
         engineMemory = engineMemory,
+        bubbleReplies = bubbleReplies,
     ).text
 
     fun sections(
@@ -87,6 +90,7 @@ object SystemPrompt {
         goal: String? = null,
         groupMembers: List<String> = emptyList(),
         engineMemory: String = "",
+        bubbleReplies: Boolean = false,
     ): Sections {
         val bot = botPrompt?.takeIf { it.isNotBlank() }?.trim()
         val core = buildString {
@@ -96,6 +100,11 @@ object SystemPrompt {
                 appendLine()
             }
             appendLine(RULES)
+
+            if (bubbleReplies) {
+                appendLine()
+                appendLine(BUBBLE_REPLIES)
+            }
 
             if (groupMembers.isNotEmpty()) {
                 appendLine()
@@ -185,6 +194,13 @@ object SystemPrompt {
         - 简洁直接，先说结论。不要复述工具的原始输出。
         - 不确定的事情说清楚哪里不确定，不要用含糊的话掩盖。
         - 用户看不到你的思考过程，重要判断要写进回复里。
+    """.trimIndent()
+
+    private val BUBBLE_REPLIES = """
+        气泡聊天回复：
+        - 每个独立的发言、动作或旁白单独写在一行，换行会显示成独立聊天气泡；不要把几句连在同一行。
+        - 列表项目、表格、引用和代码块必须保持内部结构与换行，不要逐行拆散。
+        - 口语回复优先短句；不要为了拆气泡而把一句话切碎。
     """.trimIndent()
 
     private val DEVICE_GUIDE = """

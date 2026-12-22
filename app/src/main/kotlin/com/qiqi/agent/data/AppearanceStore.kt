@@ -41,6 +41,13 @@ enum class MessageStyle(val label: String) {
     BUBBLE("气泡"),
 }
 
+internal fun migrateMessageStyle(settings: AppearanceSettings, migrated: Boolean): AppearanceSettings =
+    if (!migrated && settings.messageStyle == MessageStyle.PLAIN) {
+        settings.copy(messageStyle = MessageStyle.BUBBLE)
+    } else {
+        settings
+    }
+
 /** 对话列表里是否显示头像，以及显示哪一方。 */
 enum class ChatLayout(val label: String) {
     /** 不显示任何头像，消息直接排列。 */
@@ -106,6 +113,7 @@ class AppearanceStore(context: Context) {
             prefs.edit()
                 .putBoolean(KEY_ACCENT_MIGRATED, true)
                 .putBoolean(KEY_COLD_THEME_MIGRATED, true)
+                .putBoolean(KEY_MESSAGE_STYLE_MIGRATED, true)
                 .apply()
         }
         return runCatching {
@@ -140,6 +148,11 @@ class AppearanceStore(context: Context) {
                 migrated = migrated.copy(accent = AccentPalette.MONOCHROME)
             }
         }
+        val messageStyleMigrated = prefs.getBoolean(KEY_MESSAGE_STYLE_MIGRATED, false)
+        if (!messageStyleMigrated) {
+            prefs.edit().putBoolean(KEY_MESSAGE_STYLE_MIGRATED, true).apply()
+            migrated = migrateMessageStyle(migrated, migrated = false)
+        }
         return migrated.takeIf { it != settings }?.also(::save) ?: settings
     }
 
@@ -154,6 +167,7 @@ class AppearanceStore(context: Context) {
         const val KEY_ACCENT_MIGRATED = "accent_migrated"
         const val KEY_COLD_THEME_MIGRATED = "cold_theme_migrated"
         const val KEY_BOTHUB_THEME_MIGRATED = "bothub_theme_migrated"
+        const val KEY_MESSAGE_STYLE_MIGRATED = "message_style_migrated"
     }
 }
 

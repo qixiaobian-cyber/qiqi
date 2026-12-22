@@ -12,6 +12,7 @@ import com.qiqi.agent.core.model.Message
 internal object ContextCompress {
 
     const val HEADER = "【此前对话摘要】"
+    const val SUMMARY_WATERMARK_VERSION = 1
 
     /** 保留最近这么多条消息原样，更早的才压。 */
     const val KEEP_MESSAGES = 6
@@ -25,20 +26,45 @@ internal object ContextCompress {
     data class Split(
         val summarized: List<Message>,
         val kept: List<Message>,
+        val upTo: Int,
     )
+
+    data class SummaryState(val text: String?, val upTo: Int)
+
+    fun restore(
+        summary: String?,
+        upTo: Int,
+        messageCount: Int,
+        watermarkVersion: Int = SUMMARY_WATERMARK_VERSION,
+    ): SummaryState =
+        if (watermarkVersion == SUMMARY_WATERMARK_VERSION &&
+            !summary.isNullOrBlank() && upTo in 1..messageCount
+        ) {
+            SummaryState(summary, upTo)
+        } else {
+            SummaryState(null, 0)
+        }
 
     /**
      * 从尾部往前留 [keep] 条，切点必须落在一条 user 消息上：
      * 从中间切会把工具结果和发起它的助手消息分开，provider 会直接拒绝。
      */
-    fun split(messages: List<Message>, keep: Int = KEEP_MESSAGES): Split? {
-        if (messages.size < MIN_MESSAGES + 1) return null
-        var boundary = (messages.size - keep).coerceAtLeast(0)
-        while (boundary > 0 && messages[boundary] !is Message.User) boundary--
+    fun split(
+        messages: List<Message>,
+        keep: Int = KEEP_MESSAGES,
+        startIndex: Int = 0,
+    ): Split? {
+        val start = startIndex.coerceIn(0, messages.size)
+        val remaining = messages.subList(start, messages.size)
+        if (remaining.size < MIN_MESSAGES + 1) return null
+        var boundary = (remaining.size - keep).coerceAtLeast(0)
+        while (boundary > 0 && remaining[boundary] !is Message.User) boundary--
         if (boundary <= 0) return null
+        val upTo = start + boundary
         return Split(
-            summarized = messages.subList(0, boundary).toList(),
-            kept = messages.subList(boundary, messages.size).toList(),
+            summarized = messages.subList(start, upTo).toList(),
+            kept = messages.subList(upTo, messages.size).toList(),
+            upTo = upTo,
         )
     }
 
@@ -94,8 +120,9 @@ internal object ContextCompress {
         if (summary.isNullOrBlank() || upTo <= 0) return messages
         val system = messages.takeWhile { it is Message.System }
         val rest = messages.drop(system.size)
+        if (upTo > rest.size) return messages
         return system +
             Message.User("$HEADER\n${summary.trim()}") +
-            rest.drop(upTo.coerceAtMost(rest.size))
+            rest.drop(upTo)
     }
 }
