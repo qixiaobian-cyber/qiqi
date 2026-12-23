@@ -8,6 +8,9 @@ import com.qiqi.agent.core.tool.ToolRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -73,11 +76,12 @@ class WebSearchTool(
         val config = configProvider()
         val limit = runCatching { args?.get("limit")?.jsonPrimitive?.contentOrNull?.toInt() }
             .getOrNull()?.coerceIn(1, 10) ?: config.limit
+        val provider = config.activeProvider
 
-        if (!config.isUsable) {
+        if (!provider.isUsable) {
             return ToolResult(
                 "",
-                "搜索服务没配置好：${config.provider.label} 需要${config.provider.hint}。" +
+                "搜索服务没配置好：${provider.name} 需要填写地址。" +
                     "请让用户到设置 → 搜索服务里补上，或改用内置 Bing。",
                 isError = true,
             )
@@ -85,10 +89,10 @@ class WebSearchTool(
 
         return withContext(Dispatchers.IO) {
             val hits = runCatching {
-                when (config.provider) {
-                    SearchProvider.BING -> searchBing(query, limit)
-                    SearchProvider.SEARXNG -> searchSearxng(config, query, limit)
-                    SearchProvider.TAVILY -> searchTavily(config, query, limit)
+                when (provider.protocol) {
+                    SearchApiProtocol.BING_HTML -> searchBing(query, limit)
+                    SearchApiProtocol.SEARXNG -> searchSearxng(provider, query, limit)
+                    SearchApiProtocol.JSON -> searchJson(provider, query, limit)
                 }
             }.getOrElse {
                 return@withContext ToolResult("", "搜索失败：${it.message}", isError = true)
@@ -158,9 +162,10 @@ class WebSearchTool(
 
     // ---------- SearXNG ----------
 
-    private fun searchSearxng(config: SearchConfig, query: String, limit: Int): List<SearchHit> {
-        val base = config.baseUrl.trimEnd('/')
-        val url = "$base/search?q=${URLEncoder.encode(query, "UTF-8")}&format=json"
+    private fun searchSearxng(profile: SearchProviderProfile, query: String, limit: Int): List<SearchHit> {
+        val base = profile.baseUrl.trim().trimEnd('/')
+        val path = profile.searchPath.ifBlank { "/search" }
+        val url = "$base$path?q=${URLEncoder.encode(query, "UTF-8")}&format=json"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -194,42 +199,90 @@ class WebSearchTool(
         }
     }
 
-    // ---------- Tavily ----------
+    // ---------- 通用 JSON 搜索接口（Keenable、Tavily 及自定义） ----------
 
-    private fun searchTavily(config: SearchConfig, query: String, limit: Int): List<SearchHit> {
+    private fun searchJson(profile: SearchProviderProfile, query: String, limit: Int): List<SearchHit> {
+        val base = profile.baseUrl.trim().trimEnd('/')
+        val path = jsonPath(profile)
+        val url = "$base$path"
         val body = buildJsonObject {
-            put("api_key", config.apiKey)
             put("query", query)
             put("max_results", limit)
-            put("search_depth", "basic")
+            put("snippet_max_length", 240)
         }
-        val request = Request.Builder()
-            .url("https://api.tavily.com/search")
-            .header("User-Agent", USER_AGENT)
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val builder = Request.Builder().header("User-Agent", USER_AGENT).header("Accept", "application/json")
+        if (profile.apiKey.isNotBlank() && profile.apiKeyHeader.isNotBlank()) {
+            builder.header(profile.apiKeyHeader, profile.apiKeyPrefix + profile.apiKey)
+        }
+        profile.headers.forEach { (name, value) -> if (name.isNotBlank()) builder.header(name, value) }
+        if (profile.method.equals("GET", ignoreCase = true)) {
+            builder.url("$url?query=${URLEncoder.encode(query, "UTF-8")}&max_results=$limit").get()
+        } else {
+            builder.url(url).post(body.toString().toRequestBody("application/json".toMediaType()))
+        }
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException(
-                    if (response.code == 401) "API Key 无效" else "HTTP ${response.code}",
-                )
+                val detail = runCatching {
+                    val err = Json.parseToJsonElement(raw).jsonObject
+                    err.string("message") ?: err.string("error") ?: err.string("detail")
+                }.getOrNull()
+                val code = when (response.code) {
+                    401 -> "API Key 无效"
+                    402 -> "余额不足"
+                    429 -> "请求太频繁或额度用完"
+                    else -> "HTTP ${response.code}"
+                }
+                throw IllegalStateException(if (detail.isNullOrBlank()) code else "$code：$detail")
             }
-            val root = runCatching { Json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject }
-                .getOrElse { throw IllegalStateException("返回的不是 JSON") }
-
-            val results = root["results"]?.jsonArray ?: return emptyList()
-            return results.take(limit).mapNotNull { element ->
-                val item = element.jsonObject
-                val link = item["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
+                ?: throw IllegalStateException("返回的不是 JSON")
+            val items = findResults(root)
+            return items.take(limit).mapNotNull { element ->
+                val item = element as? JsonObject ?: return@mapNotNull null
+                val link = item.string("url") ?: item.string("link") ?: return@mapNotNull null
+                val snippet = item.string(profile.snippetField)
+                    ?: item.string("snippet")
+                    ?: item.string("content")
+                    ?: item.string("description")
+                    ?: item.string("text")
+                    ?: ""
                 SearchHit(
-                    title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { link },
+                    title = item.string("title").orEmpty().ifBlank { link },
                     url = link,
-                    snippet = item["content"]?.jsonPrimitive?.contentOrNull.orEmpty().take(200),
+                    snippet = clean(snippet).take(200),
                 )
             }
         }
     }
+
+    /** Keenable 没有 Key 时只能走 /public 路径。 */
+    private fun jsonPath(profile: SearchProviderProfile): String {
+        val path = profile.searchPath.ifBlank { "/v1/search" }
+        val keenable = profile.baseUrl.contains("keenable.ai")
+        if (keenable && profile.apiKey.isBlank() && path == "/v1/search") return "/v1/search/public"
+        return path
+    }
+
+    /** 兼容 {results:[...]}、{data:{results:[...]}}、{data:[...]}、顶层数组这几种形状。 */
+    private fun findResults(root: JsonElement): List<JsonElement> {
+        if (root is JsonArray) return root
+        val obj = root as? JsonObject ?: return emptyList()
+        obj["results"]?.let { return it.jsonArrayOrEmpty() }
+        obj["data"]?.let { data ->
+            if (data is JsonArray) return data
+            (data as? JsonObject)?.get("results")?.let { return it.jsonArrayOrEmpty() }
+        }
+        obj["items"]?.let { return it.jsonArrayOrEmpty() }
+        obj["organic"]?.let { return it.jsonArrayOrEmpty() }
+        return emptyList()
+    }
+
+    private fun JsonElement.jsonArrayOrEmpty(): List<JsonElement> = (this as? JsonArray) ?: emptyList()
+
+    private fun JsonObject.string(key: String): String? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
 
     private fun clean(raw: String): String = raw
         .replace(Regex("<[^>]+>"), "")

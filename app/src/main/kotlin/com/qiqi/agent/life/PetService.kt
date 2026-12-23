@@ -17,7 +17,6 @@ import com.qiqi.agent.R
 import com.qiqi.agent.data.Bot
 import com.qiqi.agent.data.BotStore
 import com.qiqi.agent.data.GeneralStore
-import com.qiqi.agent.device.QiQiAccessibilityService
 import com.qiqi.agent.im.ImAgent
 import com.qiqi.agent.im.ImIncoming
 import com.qiqi.agent.ui.PetOverlay
@@ -29,10 +28,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 桌宠：一个能待在其他应用上面的小球。
+ * 桌宠：当前 Bot 的实时形象悬浮在其他应用上方。
  *
- * 单击小球 = 把当前屏幕上的文字发给 Ta；长按 = 自己打字。主动消息也会落到
- * 同一个气泡列表里，所以开了桌宠就不该再弹系统通知。
+ * 点形象展开聊天面板，发消息给这个 Bot；主动消息也落到同一个面板里。
+ * 不依赖无障碍服务（不读屏），七七自己在前台时自动隐藏。
  */
 class PetService : Service() {
 
@@ -51,6 +50,9 @@ class PetService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        PetVisibilityRelay.handler = { visible ->
+            mainHandler.post { windows.current?.setVisible(visible) }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -93,17 +95,11 @@ class PetService : Service() {
         }
 
         val pet = windows.ensure(bot.id) {
-            val candidate = PetOverlay(this, bot.name, bot.avatar)
+            val candidate = PetOverlay(this, bot)
             if (!candidate.canShow()) {
                 PetWindowLifecycle.Creation(candidate, ready = false)
             } else {
-                PetWindowLifecycle.Creation(
-                    candidate,
-                    ready = candidate.show(
-                        onScreenTap = ::askAboutScreen,
-                        onSend = ::send,
-                    ),
-                )
+                PetWindowLifecycle.Creation(candidate, ready = candidate.show(onSend = ::send))
             }
         }
         if (pet == null) {
@@ -113,6 +109,8 @@ class PetService : Service() {
 
         activeBot = bot
         botId = bot.id
+        // 七七在前台时隐藏悬浮窗，切到别的应用再显示
+        pet.setVisible(!AppState.foreground)
         PetBubbleRelay.handler = { relayBotId, _, text ->
             mainHandler.post {
                 if (!destroyed && activeBot?.id == relayBotId) {
@@ -128,26 +126,6 @@ class PetService : Service() {
         PetBubbleRelay.handler = null
         if (windows.clear()) stopSelf(startId)
     }
-
-    /** 单击：读屏 → 发给 Ta。Accessibility 查询与模型处理均在后台执行。 */
-    private fun askAboutScreen() {
-        val bot = activeBot ?: return
-        val generation = windowGeneration
-        scope.launch {
-            val text = screenText()
-            withContext(Dispatchers.Main) {
-                if (!isCurrent(bot.id, generation)) return@withContext
-                if (text.isBlank()) {
-                    windows.current?.addBubble("（这个界面的文字读不到，可能被应用挡住了）", fromMe = false)
-                } else {
-                    send("（我在看这个屏幕：$text）")
-                }
-            }
-        }
-    }
-
-    private fun screenText(): String =
-        QiQiAccessibilityService.current()?.screenText()?.take(600).orEmpty()
 
     /** 发一句话给当前 Bot，回复只允许回到发起时的那一代窗口。 */
     private fun send(text: String) {
@@ -179,6 +157,7 @@ class PetService : Service() {
         windowGeneration++
         activeBot = null
         PetBubbleRelay.handler = null
+        PetVisibilityRelay.handler = null
         windows.clear()
         scope.cancel()
         super.onDestroy()
@@ -193,7 +172,7 @@ class PetService : Service() {
                 CHANNEL_ID,
                 "桌宠（后台常驻）",
                 NotificationManager.IMPORTANCE_MIN,
-            ).apply { description = "桌宠小球在屏幕上时需要一条常驻通知" },
+            ).apply { description = "桌宠形象悬浮在屏幕上时需要一条常驻通知" },
         )
     }
 
@@ -233,5 +212,15 @@ class PetService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, PetService::class.java))
         }
+    }
+}
+
+/** 应用前后台变化时通知桌宠窗口显隐：七七自己在前台时不显示桌宠。 */
+object PetVisibilityRelay {
+    @Volatile
+    var handler: ((visible: Boolean) -> Unit)? = null
+
+    fun setVisible(visible: Boolean) {
+        handler?.invoke(visible)
     }
 }

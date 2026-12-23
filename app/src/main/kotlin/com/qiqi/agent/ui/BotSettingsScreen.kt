@@ -161,7 +161,7 @@ fun BotSettingsScreen(
             HubRow(
                 icon = QiIcon.Circle,
                 title = "桌宠模式",
-                hint = "聊天页出现悬浮球，主动消息走气泡",
+                hint = "其他应用上方显示 Ta 的实时形象，可展开聊天",
                 switch = bot.petEnabled,
                 onSwitch = onPetToggle,
             )

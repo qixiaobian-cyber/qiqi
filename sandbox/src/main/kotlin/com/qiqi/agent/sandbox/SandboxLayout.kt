@@ -14,8 +14,14 @@ data class SandboxState(
     val hasRootfs: Boolean = false,
     val rootfsVersion: String = "",
     val installedAt: Long = 0,
+    /** 沙箱里是否已有 node / npm / npx。看 rootfs 里的文件，重开设置页仍然显示已安装。 */
+    val hasNode: Boolean = false,
+    val nodeVersion: String = "",
 ) {
     val ready: Boolean get() = hasProot && hasLoader && hasRootfs
+
+    /** Node 装好了才显示版本；没装时给一句说明。 */
+    val nodeDescription: String get() = if (hasNode) "Node $nodeVersion 已装好" else ""
 
     /** 给界面看的说明。 */
     fun describe(): String = when {
@@ -87,13 +93,33 @@ class SandboxLayout(
         return runCatching { release.readText().trim() }.getOrElse { "" }
     }
 
-    fun state(): SandboxState = SandboxState(
-        hasProot = proot.exists(),
-        hasLoader = loader.exists(),
-        hasRootfs = File(rootfs, "bin/busybox").exists(),
-        rootfsVersion = rootfsVersion(),
-        installedAt = if (base.exists()) base.lastModified() else 0,
-    )
+    fun state(): SandboxState {
+        val node = File(rootfs, "usr/bin/node")
+        val npm = File(rootfs, "usr/bin/npm")
+        val npx = File(rootfs, "usr/bin/npx")
+        val nodeReady = node.isFile && npm.exists() && npx.exists()
+        return SandboxState(
+            hasProot = proot.exists(),
+            hasLoader = loader.exists(),
+            hasRootfs = File(rootfs, "bin/busybox").exists(),
+            rootfsVersion = rootfsVersion(),
+            installedAt = if (base.exists()) base.lastModified() else 0,
+            hasNode = nodeReady,
+            nodeVersion = if (nodeReady) nodeVersion() else "",
+        )
+    }
+
+    /** 安装时把 `node -v` 的输出记下来，重开设置页直接显示，不用每次读 40 MB 的二进制。 */
+    fun writeNodeVersion(version: String) {
+        runCatching { File(base, "node-version").writeText(version.trim()) }
+    }
+
+    /** 读安装时记下的 Node 版本；读不到时返回空串。 */
+    private fun nodeVersion(): String {
+        val file = File(base, "node-version")
+        if (!file.isFile) return ""
+        return runCatching { file.readText().trim() }.getOrElse { "" }
+    }
 }
 
 /**

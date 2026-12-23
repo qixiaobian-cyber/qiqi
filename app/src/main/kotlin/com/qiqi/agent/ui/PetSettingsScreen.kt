@@ -26,7 +26,6 @@ import com.qiqi.agent.data.GeneralSettings
 fun PetSettingsScreen(
     bots: List<Bot>,
     settings: GeneralSettings,
-    screenReadable: Boolean,
     onGeneralChange: (GeneralSettings) -> Unit,
     onPetToggle: (String, Boolean) -> Unit,
     onBack: () -> Unit,
@@ -65,7 +64,7 @@ fun PetSettingsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "启用后，桌宠会随当前 Bot 出现在其他应用上方；点击桌宠可让它查看当前屏幕，长按可输入消息。",
+                    "启用后，当前 Bot 的实时形象会出现在其他应用上方；点形象展开聊天面板，可直接发消息。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -118,20 +117,10 @@ fun PetSettingsScreen(
                 }
             }
 
-            BotHubCard(contentPadding = 0.dp) {
-                BotHubSwitchRow(
-                    title = "屏幕读取权限",
-                    subtitle = "桌宠查看当前屏幕内容时需要无障碍服务",
-                    checked = screenReadable,
-                    enabled = false,
-                    onCheckedChange = {},
-                    icon = QiIcon.Eye,
-                )
-            }
-
             BotHubCard(contentPadding = 16.dp) {
                 Text(
-                    "当前版本的桌宠支持悬浮头像、拖动位置、点按屏幕感知和长按输入；宠物包、在线桌宠目录、动画动作与物理行为尚未接入。",
+                    "桌宠会以当前 Bot 的实时形象悬浮在其他应用上方，只依赖悬浮窗权限，不需要无障碍服务。" +
+                        "点形象展开聊天面板，可直接发消息；七七自己在前台时桌宠会自动隐藏。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

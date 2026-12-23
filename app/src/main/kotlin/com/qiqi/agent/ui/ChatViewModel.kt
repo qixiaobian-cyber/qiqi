@@ -1026,6 +1026,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
                     com.qiqi.agent.life.AppState.foreground = true
+                    // 七七自己在前台时不显示桌宠，切到别的应用再出现
+                    com.qiqi.agent.life.PetVisibilityRelay.setVisible(false)
                     viewModelScope.launch {
                         _state.update { it.copy(sessions = sessionStore.listSessions()) }
                     }
@@ -1033,6 +1035,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
                 override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
                     com.qiqi.agent.life.AppState.foreground = false
+                    com.qiqi.agent.life.PetVisibilityRelay.setVisible(true)
                 }
             },
         )
@@ -1658,9 +1661,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             val probe = sandboxRunner.run("node -v && npm -v", timeoutSeconds = 60)
             val version = probe.stdout.trim().lineSequence().firstOrNull().orEmpty()
+            if (probe.ok && version.isNotBlank()) {
+                // 记下版本，并把状态刷成「已安装」：重开设置页不能再显示未安装
+                sandboxLayout.writeNodeVersion(version)
+            }
             _state.update {
                 it.copy(
                     nodeInstalling = false,
+                    sandbox = sandboxLayout.state(),
                     nodeMessage = if (probe.ok && version.isNotBlank()) {
                         "已装好：node $version"
                     } else {
@@ -3527,9 +3535,49 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         push(Screen.SearchService)
     }
 
+    /** 改整份搜索配置（切换当前供应商、改条数）。 */
     fun updateSearch(config: com.qiqi.agent.browser.SearchConfig) {
         searchStore.save(config)
         _state.update { it.copy(search = config, searchMessage = null) }
+    }
+
+    private fun mutateSearch(change: (com.qiqi.agent.browser.SearchConfig) -> com.qiqi.agent.browser.SearchConfig) {
+        val next = change(_state.value.search)
+        searchStore.save(next)
+        _state.update { it.copy(search = next, searchMessage = null) }
+    }
+
+    /** 改某一家搜索服务的字段（名称、地址、Key…）。 */
+    fun updateSearchProviderField(
+        id: String,
+        change: (com.qiqi.agent.browser.SearchProviderProfile) -> com.qiqi.agent.browser.SearchProviderProfile,
+    ) = mutateSearch { config ->
+        if (config.providers.none { it.id == id }) config
+        else config.copy(providers = config.providers.map { if (it.id == id) change(it) else it })
+    }
+
+    fun addSearchProvider(profile: com.qiqi.agent.browser.SearchProviderProfile) = mutateSearch { config ->
+        config.copy(
+            providers = config.providers + profile,
+            activeProviderId = profile.id,
+        )
+    }
+
+    fun removeSearchProvider(id: String) = mutateSearch { config ->
+        if (config.providers.size <= 1) config
+        else {
+            val remaining = config.providers.filterNot { it.id == id }
+            config.copy(
+                providers = remaining,
+                activeProviderId = if (config.activeProviderId == id) remaining.first().id
+                else config.activeProviderId,
+            )
+        }
+    }
+
+    fun selectSearchProvider(id: String) = mutateSearch { config ->
+        if (config.providers.none { it.id == id }) config
+        else config.copy(activeProviderId = id)
     }
 
     /** 用当前配置真搜一次，让用户确认能通。 */
@@ -3537,7 +3585,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.searchTesting) return
         val config = _state.value.search
         if (!config.isUsable) {
-            _state.update { it.copy(searchMessage = "还缺配置：${config.provider.hint}") }
+            _state.update { it.copy(searchMessage = "还缺配置：${config.activeProvider.name} 需要填写地址") }
             return
         }
         _state.update { it.copy(searchTesting = true, searchMessage = null) }
@@ -4324,6 +4372,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         if (isCall) send()
+    }
+
+    /**
+     * 系统没有设置默认语音识别服务（部分机型出厂清空，绑定默认服务必定 ERROR_CLIENT）。
+     *
+     * 有可用的第三方转写就自动切过去并重新开始；没有就停掉并明确提示去哪配置。
+     */
+    fun onVoiceSystemUnavailable() {
+        val state = _state.value
+        if (!state.voiceRecognitionActive) return
+        val profile = state.voice.activeSpeechProvider
+        val usable = state.voice.speechProviders.any { it.baseUrl.trim().startsWith("http") } &&
+            profile.baseUrl.trim().startsWith("http")
+        if (usable) {
+            mutateVoice { it.copy(asrEngine = SpeechEngine.OPENAI) }
+            _state.update {
+                it.copy(
+                    voiceInputMessage = "系统没有语音识别服务，已自动改用第三方转写：${profile.name.ifBlank { "已配置服务" }}",
+                    voiceRecognitionRequestId = it.voiceRecognitionRequestId + 1,
+                    voiceRecognitionPartial = "",
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    voiceRecognitionActive = false,
+                    voiceCallActive = false,
+                    voiceCallPhase = VoiceCallPhase.IDLE,
+                    voiceCallError = if (it.voiceCallActive) "系统没有语音识别服务，请先在「语音识别」里添加第三方转写" else null,
+                    voiceInputMessage = "这台设备没有系统语音识别服务，请到「设置 → 语音 → 语音识别」添加第三方转写服务",
+                    voiceRecognitionPartial = "",
+                )
+            }
+        }
     }
 
     fun onVoiceRecognitionError(message: String) {
@@ -6102,14 +6184,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { com.qiqi.agent.life.PetService.stop(getApplication()) }
             return
         }
-        // 桌宠需要两样东西：能画在别人上面、能读到别的应用的文字
+        // 桌宠只依赖悬浮窗权限，不再要求无障碍服务
         val app = getApplication<Application>()
         if (!android.provider.Settings.canDrawOverlays(app)) {
             openOverlaySettings()
-            return
-        }
-        if (!com.qiqi.agent.data.CapabilityProbe.detect(app).canControlScreen) {
-            openAccessibilitySettings()
             return
         }
         runCatching { com.qiqi.agent.life.PetService.start(app, id) }

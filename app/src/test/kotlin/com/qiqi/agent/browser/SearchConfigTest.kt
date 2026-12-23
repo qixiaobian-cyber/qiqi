@@ -9,41 +9,68 @@ class SearchConfigTest {
 
     @Test
     fun `内置 Bing 无需配置即可用`() {
-        val config = SearchConfig(provider = SearchProvider.BING)
+        val config = SearchConfig()
         assertTrue(config.isUsable)
         assertTrue(config.describe().contains("内置"))
     }
 
     @Test
     fun `SearXNG 缺地址不可用`() {
-        assertFalse(SearchConfig(provider = SearchProvider.SEARXNG).isUsable)
-        assertFalse(SearchConfig(provider = SearchProvider.SEARXNG, baseUrl = "searx.local").isUsable)
-        assertTrue(SearchConfig(provider = SearchProvider.SEARXNG, baseUrl = "https://s.example.com").isUsable)
+        assertFalse(SearchProviderProfile.searxng().isUsable)
+        assertFalse(SearchProviderProfile.searxng().copy(baseUrl = "searx.local").isUsable)
+        assertTrue(SearchProviderProfile.searxng().copy(baseUrl = "https://s.example.com").isUsable)
     }
 
     @Test
-    fun `Tavily 缺 Key 不可用`() {
-        assertFalse(SearchConfig(provider = SearchProvider.TAVILY).isUsable)
-        assertTrue(SearchConfig(provider = SearchProvider.TAVILY, apiKey = "tvly-x").isUsable)
+    fun `Keenable 填了地址就可用，Key 可留空`() {
+        val profile = SearchProviderProfile.keenable()
+        assertTrue(profile.isUsable)
+        assertFalse(profile.copy(baseUrl = "").isUsable)
+        assertEquals("X-API-Key", profile.apiKeyHeader)
+    }
+
+    @Test
+    fun `Tavily 缺地址不可用`() {
+        assertFalse(SearchProviderProfile.tavily().copy(baseUrl = "").isUsable)
+        assertTrue(SearchProviderProfile.tavily().isUsable)
     }
 
     @Test
     fun `缺配置时说明缺什么`() {
-        val text = SearchConfig(provider = SearchProvider.TAVILY).describe()
+        val text = SearchProviderProfile.searxng().describe()
         assertTrue(text.contains("还缺配置"))
     }
 
     @Test
-    fun `未知后端退回内置`() {
-        assertEquals(SearchProvider.BING, SearchProvider.from("不存在"))
-        assertEquals(SearchProvider.SEARXNG, SearchProvider.from("searxng"))
-        assertEquals(SearchProvider.BING, SearchProvider.from(null))
+    fun `未知协议退回 JSON`() {
+        assertEquals(SearchApiProtocol.JSON, SearchApiProtocol.from("不存在"))
+        assertEquals(SearchApiProtocol.SEARXNG, SearchApiProtocol.from("searxng"))
+        assertEquals(SearchApiProtocol.JSON, SearchApiProtocol.from(null))
+    }
+
+    @Test
+    fun `切换协议会补默认路径和请求方式`() {
+        val json = SearchProviderProfile.keenable()
+        val searx = json.withProtocol(SearchApiProtocol.SEARXNG)
+        assertEquals("/search", searx.searchPath)
+        assertEquals("GET", searx.method)
+        val back = searx.withProtocol(SearchApiProtocol.JSON)
+        assertEquals("/v1/search", back.searchPath)
+        assertEquals("POST", back.method)
     }
 
     @Test
     fun `结果条数被限制在合理范围`() {
-        // 直接构造时不裁剪，但 store 保存时会；这里验证 clamp 的边界语义
         val config = SearchConfig(limit = 10)
         assertEquals(10, config.limit)
+    }
+
+    @Test
+    fun `当前供应商找不到时退回第一家`() {
+        val config = SearchConfig(
+            providers = listOf(SearchProviderProfile.bing(), SearchProviderProfile.keenable()),
+            activeProviderId = "不存在",
+        )
+        assertEquals("builtin-bing", config.activeProvider.id)
     }
 }

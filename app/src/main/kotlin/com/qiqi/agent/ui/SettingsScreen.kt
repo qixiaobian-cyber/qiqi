@@ -197,6 +197,7 @@ fun SettingsScreen(
                         subtitle = when {
                             state.nodeInstalling -> state.nodeMessage ?: "安装中…"
                             state.nodeMessage != null -> state.nodeMessage
+                            state.sandbox.hasNode -> state.sandbox.nodeDescription.ifBlank { "node / npm / npx 已装好" }
                             else -> "给沙箱装 node / npm / npx，供 npx 安装技能"
                         },
                         onClick = onInstallNode,

@@ -158,6 +158,7 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
             onPartial = viewModel::onVoiceRecognitionPartial,
             onResult = viewModel::onVoiceRecognitionResult,
             onError = viewModel::onVoiceRecognitionError,
+            onSystemUnavailable = viewModel::onVoiceSystemUnavailable,
         )
     }
     VoiceRecordingEffect(
@@ -543,7 +544,6 @@ private fun PageContent(
         Screen.Pet -> PetSettingsScreen(
             bots = state.bots,
             settings = state.general,
-            screenReadable = state.capabilities.canControlScreen,
             onGeneralChange = viewModel::updateGeneral,
             onPetToggle = viewModel::setBotPet,
             onBack = viewModel::back,
@@ -664,7 +664,14 @@ private fun PageContent(
         Screen.SearchService -> SearchServiceScreen(
             config = state.search,
             message = if (state.searchTesting) "测试中…" else state.searchMessage,
-            onChange = viewModel::updateSearch,
+            onSelect = viewModel::selectSearchProvider,
+            onProviderField = viewModel::updateSearchProviderField,
+            onAddCustom = { viewModel.addSearchProvider(com.qiqi.agent.browser.SearchProviderProfile.custom(state.search.providers.size + 1)) },
+            onAddKeenable = { viewModel.addSearchProvider(com.qiqi.agent.browser.SearchProviderProfile.keenable()) },
+            onAddTavily = { viewModel.addSearchProvider(com.qiqi.agent.browser.SearchProviderProfile.tavily()) },
+            onAddSearxng = { viewModel.addSearchProvider(com.qiqi.agent.browser.SearchProviderProfile.searxng()) },
+            onRemove = viewModel::removeSearchProvider,
+            onChangeLimit = { count -> viewModel.updateSearch(state.search.copy(limit = count)) },
             onBack = viewModel::back,
             onTest = viewModel::testSearch,
         )

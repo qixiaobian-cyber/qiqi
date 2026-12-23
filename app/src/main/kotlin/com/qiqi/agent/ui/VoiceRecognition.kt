@@ -1,9 +1,11 @@
 package com.qiqi.agent.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -32,6 +34,7 @@ internal fun VoiceRecognitionEffects(
     onPartial: (String) -> Unit,
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
+    onSystemUnavailable: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -39,6 +42,7 @@ internal fun VoiceRecognitionEffects(
     val latestRequestId by rememberUpdatedState(requestId)
     val latestUseSystem by rememberUpdatedState(useSystemRecognizer)
     val latestPermissionGranted by rememberUpdatedState(onPermissionGranted)
+    val latestSystemUnavailable by rememberUpdatedState(onSystemUnavailable)
     val callbacks by rememberUpdatedState(RecognitionCallbacks(onPartial, onResult, onError))
     val slot = remember { RecognizerSlot() }
     var pendingPermissionRequest by remember { mutableIntStateOf(0) }
@@ -52,12 +56,14 @@ internal fun VoiceRecognitionEffects(
      */
     val startSystem: (Int) -> Unit = { id ->
         slot.release()
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            callbacks.onError("设备没有可用的语音识别服务，可在「语音识别」里改用第三方转写")
+        if (!hasDefaultSystemRecognizer(context)) {
+            // 系统没有设置默认语音识别服务（部分机型出厂清空）：绑定默认服务必定立刻 ERROR_CLIENT。
+            // 直接交给上层决定：有第三方转写就切过去，没有就提示去配置。
+            latestSystemUnavailable()
         } else {
             val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
             if (recognizer == null) {
-                callbacks.onError("语音识别服务启动失败")
+                latestSystemUnavailable()
             } else {
                 slot.recognizer = recognizer
                 recognizer.setRecognitionListener(object : RecognitionListener {
@@ -142,6 +148,16 @@ internal fun VoiceRecognitionEffects(
     }
 }
 
+/**
+ * 系统是否设置了默认语音识别服务。
+ *
+ * Settings.Secure.VOICE_RECOGNITION_SERVICE 为空时，AOSP 的 SpeechRecognizerImpl
+ * 会直接回调 ERROR_CLIENT(5)——此时调用系统识别没有任何意义。
+ */
+internal fun hasDefaultSystemRecognizer(context: android.content.Context): Boolean =
+    !Settings.Secure.getString(context.contentResolver, "voice_recognition_service").isNullOrBlank() &&
+        SpeechRecognizer.isRecognitionAvailable(context)
+
 /** 当前这次识别用的 SpeechRecognizer；释放时先置空再取消，避免取消回调又被当成一次失败。 */
 private class RecognizerSlot {
     var recognizer: SpeechRecognizer? = null
@@ -162,7 +178,8 @@ private data class RecognitionCallbacks(
 
 private fun errorText(code: Int): String = when (code) {
     SpeechRecognizer.ERROR_AUDIO -> "麦克风录音失败"
-    SpeechRecognizer.ERROR_CLIENT -> "系统识别被中断或不可用，可在「语音识别」里改用第三方转写"
+    SpeechRecognizer.ERROR_CLIENT ->
+        "系统识别被中断或不可用。请在「语音识别」里改用第三方转写，或检查系统是否设置了默认语音识别服务"
     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "没有麦克风权限"
     SpeechRecognizer.ERROR_NETWORK -> "语音识别网络连接失败"
     SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时"
