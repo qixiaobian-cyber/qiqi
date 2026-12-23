@@ -7,7 +7,9 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,13 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,14 +40,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -62,16 +72,23 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.qiqi.agent.data.Bot
 import com.qiqi.agent.ui.theme.QiQiTheme
-import com.qiqi.agent.ui.theme.cardBorderStroke
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
-/** 桌宠气泡里的一条消息。 */
-data class PetBubble(val text: String, val fromMe: Boolean)
+/** 桌宠面板里的一条消息（来自 Bot 的主对话）。 */
+data class PetMessage(
+    val text: String,
+    val fromMe: Boolean,
+    val isError: Boolean = false,
+    val at: Long = 0L,
+)
 
 /**
  * 桌宠悬浮窗：当前 Bot 的实时形象（BotFace）悬浮在其他应用上方。
  *
- * 点形象展开 BotHub 式聊天面板（消息列表 + 输入框），再点收起按钮回到小球。
- * 不依赖无障碍服务：不再读屏，只做悬浮形象与对话。七七自己在前台时由服务隐藏窗口。
+ * 样式对齐 BotHub：收起时是带白边的小圆球；点开展开聊天面板（与主对话同步），
+ * 竖屏/横屏自适应面板尺寸与位置。应用在前台时窗口整体摘掉，回到桌面立刻挂回。
  */
 class PetOverlay(
     private val context: Context,
@@ -81,13 +98,16 @@ class PetOverlay(
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    private val bubbles = mutableStateListOf<PetBubble>()
+    private val messages = mutableStateListOf<PetMessage>()
+    internal val expanded = mutableStateOf(false)
     private var view: ComposeView? = null
     private var owner: Owner? = null
     private var params: WindowManager.LayoutParams? = null
-    private var focusable = false
+    private var attached = false
+    private var ballX = 0
+    private var ballY = 0
 
-    fun show(onSend: (String) -> Unit): Boolean {
+    fun show(onSend: (String) -> Unit, onOpenApp: () -> Unit): Boolean {
         if (!canShow() || !dismiss()) return false
 
         val lifecycleOwner = Owner()
@@ -98,20 +118,49 @@ class PetOverlay(
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 QiQiTheme {
-                    PetPanel(
-                        bot = bot,
-                        bubbles = bubbles,
-                        onSend = onSend,
-                        onTypingChanged = ::setTyping,
-                        onDrag = { dx, dy -> move(dx, dy) },
-                    )
+                    val config = LocalConfiguration.current
+                    val portrait = config.screenHeightDp >= config.screenWidthDp
+                    LaunchedEffect(portrait) {
+                        if (expanded.value) applyLayout(portrait)
+                    }
+                    val isExpanded = expanded.value
+                    if (!isExpanded) {
+                        PetBall(
+                            bot = bot,
+                            onTap = { setExpanded(true) },
+                            onDrag = { dx, dy -> move(dx, dy) },
+                        )
+                    } else {
+                        PetPanel(
+                            bot = bot,
+                            messages = messages,
+                            portrait = portrait,
+                            onSend = onSend,
+                            onCollapse = { setExpanded(false) },
+                            onOpenApp = onOpenApp,
+                        )
+                    }
                 }
+            }
+        }
+        // 展开后窗口可聚焦，返回键用来收起面板（不然返回键会落到别处）
+        compose.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                event.action == android.view.KeyEvent.ACTION_UP &&
+                expanded.value
+            ) {
+                setExpanded(false)
+                true
+            } else {
+                false
             }
         }
         view = compose
 
+        val metrics = screenSize()
         val layout = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -128,15 +177,18 @@ class PetOverlay(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 320
+            x = (metrics.first * 0.72f).toInt()
+            y = (metrics.second * 0.6f).toInt()
             width = WindowManager.LayoutParams.WRAP_CONTENT
             height = WindowManager.LayoutParams.WRAP_CONTENT
         }
+        ballX = layout.x
+        ballY = layout.y
 
         return try {
             windowManager.addView(compose, layout)
             params = layout
+            attached = true
             true
         } catch (error: RuntimeException) {
             android.util.Log.w("PetOverlay", "桌宠窗口显示失败", error)
@@ -144,27 +196,108 @@ class PetOverlay(
                 if (compose.isAttachedToWindow) windowManager.removeViewImmediate(compose)
             } catch (removeError: RuntimeException) {
                 android.util.Log.w("PetOverlay", "添加失败后的窗口清理失败", removeError)
-                return false
             }
             compose.disposeComposition()
             lifecycleOwner.destroy()
             owner = null
             view = null
             params = null
+            attached = false
             false
         }
     }
 
-    fun addBubble(text: String, fromMe: Boolean) {
-        bubbles.add(PetBubble(text, fromMe))
-        while (bubbles.size > 20) bubbles.removeAt(0)
+    fun setMessages(list: List<PetMessage>) {
+        messages.clear()
+        messages.addAll(list.takeLast(60))
     }
 
-    /** 七七在前台时隐藏悬浮窗，切到别的应用再显示。 */
-    fun setVisible(visible: Boolean) {
+    /** 想看的时候重新拉一遍主对话。 */
+    fun refreshMessages(loader: () -> List<PetMessage>) {
+        messages.clear()
+        messages.addAll(loader().takeLast(60))
+    }
+
+    fun setBallVisible(visible: Boolean) {
         val current = view ?: return
-        val target = if (visible) View.VISIBLE else View.GONE
-        if (current.visibility != target) current.visibility = target
+        val layout = params ?: return
+        if (visible == attached) return
+        if (visible) {
+            runCatching { windowManager.addView(current, layout) }
+                .onSuccess { attached = true }
+                .onFailure { android.util.Log.w("PetOverlay", "桌宠窗口挂回失败", it) }
+        } else {
+            runCatching { windowManager.removeViewImmediate(current) }
+            attached = false
+            if (expanded.value) {
+                expanded.value = false
+                layout.gravity = Gravity.TOP or Gravity.START
+                layout.x = ballX
+                layout.y = ballY
+            }
+        }
+    }
+
+    private fun setExpanded(open: Boolean) {
+        if (expanded.value == open) return
+        expanded.value = open
+        val metrics = screenSize()
+        val portrait = metrics.second >= metrics.first
+        applyLayout(portrait)
+        // 展开时窗口要能收键盘，收起后恢复不抢焦点
+        val layout = params ?: return
+        val current = view ?: return
+        val flags = if (open) {
+            layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        layout.flags = flags
+        if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun applyLayout(portrait: Boolean) {
+        val layout = params ?: return
+        val current = view ?: return
+        val density = context.resources.displayMetrics.density
+        val (w, h) = screenSize()
+        val wDp = w / density
+        transform@ run {
+            // 与 BotHub 截图一致：竖屏面板贴右（右边距 4dp），顶部 107dp；
+            // 横屏面板在右侧，宽度 310dp，顶部 45dp。宽度上限 310dp，竖屏略窄。
+            val panelWidthDp = minOf(310f, wDp - 62f - 4f).coerceAtLeast(220f)
+            val topDp = if (portrait) 107f else 45f
+            layout.gravity = Gravity.TOP or Gravity.START
+            layout.x = ((wDp - panelWidthDp - 4f) * density).toInt()
+            layout.y = (topDp * density).toInt()
+        }
+        if (!portrait) {
+            // 横屏时高度受屏幕高度约束，底部留 20dp
+            layout.height = WindowManager.LayoutParams.WRAP_CONTENT
+        }
+        if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun move(dx: Float, dy: Float) {
+        if (expanded.value) return
+        val layout = params ?: return
+        val current = view ?: return
+        val (w, h) = screenSize()
+        val size = (50 * context.resources.displayMetrics.density).toInt()
+        layout.x = (layout.x + dx.toInt()).coerceIn(0, (w - size).coerceAtLeast(0))
+        layout.y = (layout.y + dy.toInt()).coerceIn(0, (h - size).coerceAtLeast(0))
+        ballX = layout.x
+        ballY = layout.y
+        if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) return bounds.width() to bounds.height()
+        }
+        val metrics = context.resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     fun canShow(): Boolean =
@@ -178,52 +311,19 @@ class PetOverlay(
         val current = view
         if (current != null) {
             try {
-                if (current.isAttachedToWindow) windowManager.removeViewImmediate(current)
+                if (attached) windowManager.removeViewImmediate(current)
             } catch (error: RuntimeException) {
                 android.util.Log.w("PetOverlay", "桌宠窗口移除失败", error)
-                return false
             }
-            current.disposeComposition()
+            runCatching { current.disposeComposition() }
         }
         view = null
         owner?.destroy()
         owner = null
         params = null
-        focusable = false
+        attached = false
+        expanded.value = false
         return true
-    }
-
-    private fun setTyping(typing: Boolean) {
-        val current = view ?: return
-        val layout = params ?: return
-        val nextFocusable = typing
-        if (focusable == nextFocusable) return
-
-        val nextFlags = if (nextFocusable) {
-            layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        } else {
-            layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        }
-        val previousFlags = layout.flags
-        try {
-            layout.flags = nextFlags
-            windowManager.updateViewLayout(current, layout)
-            focusable = nextFocusable
-        } catch (error: RuntimeException) {
-            layout.flags = previousFlags
-            android.util.Log.w("PetOverlay", "桌宠输入焦点切换失败", error)
-        }
-    }
-
-    private fun move(dx: Float, dy: Float) {
-        val layout = params ?: return
-        val metrics = context.resources.displayMetrics
-        val current = view ?: return
-        val width = current.width.takeIf { it > 0 } ?: (56 * metrics.density).toInt()
-        val height = current.height.takeIf { it > 0 } ?: (56 * metrics.density).toInt()
-        layout.x = (layout.x + dx.toInt()).coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
-        layout.y = (layout.y + dy.toInt()).coerceIn(0, (metrics.heightPixels - height).coerceAtLeast(0))
-        runCatching { windowManager.updateViewLayout(current, layout) }
     }
 
     /** 悬浮窗里的 Compose 需要一个 LifecycleOwner，只能自己造一个最小的。 */
@@ -247,182 +347,283 @@ class PetOverlay(
     }
 }
 
-/**
- * 悬浮桌宠：收起时是 Bot 的实时形象，点一下展开聊天面板。
- *
- * 面板顶部是 Bot 头像、名字和收起按钮；中间是最近的消息；底部输入框发送给 Bot。
- * 拖动只作用在形象小球的空白区域，避免面板内滚动被拦截。
- */
+/** 收起时的桌宠小球：白底圆形 + Bot 形象，直径 48dp（与 BotHub 一致，略小于原来）。 */
 @SuppressLint("ClickableViewAccessibility")
+@Composable
+private fun PetBall(
+    bot: Bot,
+    onTap: () -> Unit,
+    onDrag: (Float, Float) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .pointerInput(Unit) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    onDrag(drag.x, drag.y)
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onTap() })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = Color.White,
+            shape = CircleShape,
+            shadowElevation = 4.dp,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
+                BotFace(bot = bot, mood = FaceMood.IDLE, size = 42.dp)
+            }
+        }
+    }
+}
+
+/**
+ * 展开后的聊天面板（对齐 BotHub 截图）：
+ * 顶栏头像 + 名字 + 展开/收起图标；中间主对话消息（灰气泡 + 居中时间）；底部白色输入条。
+ */
 @Composable
 private fun PetPanel(
     bot: Bot,
-    bubbles: List<PetBubble>,
+    messages: List<PetMessage>,
+    portrait: Boolean,
     onSend: (String) -> Unit,
-    onTypingChanged: (Boolean) -> Unit,
-    onDrag: (Float, Float) -> Unit,
+    onCollapse: () -> Unit,
+    onOpenApp: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val config = LocalConfiguration.current
+    val wDp = config.screenWidthDp.toFloat()
+    val hDp = config.screenHeightDp.toFloat()
+    val panelWidth = minOf(310f, wDp - 62f - 4f).coerceAtLeast(220f).dp
+    val topDp = if (portrait) 107f else 45f
+    val maxHeight = (hDp - topDp - 20f).coerceAtLeast(160f).dp
+
     var draft by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
 
-    LaunchedEffect(expanded, bubbles.size) {
-        if (expanded) {
-            focusRequester.requestFocus()
-            keyboard?.show()
-            if (bubbles.isNotEmpty()) listState.animateScrollToItem(bubbles.size - 1)
-        }
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
     }
 
-    if (!expanded) {
-        // 收起：Bot 的实时形象小球，拖动移动位置，点击展开面板
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .pointerInput(Unit) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        onDrag(drag.x, drag.y)
+    Surface(
+        color = Color(0xFFF9F9F9),
+        shape = RoundedCornerShape(28.dp),
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(panelWidth).heightIn(max = maxHeight),
+    ) {
+        Column {
+            // 顶栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 16.dp, end = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(color = Color.White, shape = CircleShape, modifier = Modifier.size(46.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BotFace(bot = bot, mood = FaceMood.IDLE, size = 46.dp)
                     }
                 }
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { expanded = true })
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = CircleShape,
-                shadowElevation = 6.dp,
-                border = cardBorderStroke(),
-                modifier = Modifier.size(60.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    BotFace(bot = bot, mood = FaceMood.IDLE, size = 54.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = bot.name.ifBlank { "桌宠" },
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF141414),
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenApp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ExpandGlyph(size = 20.dp, color = Color(0xFF141414))
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = {
+                            keyboard?.hide()
+                            focusManager.clearFocus(force = true)
+                            onCollapse()
+                        }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    QiIcon(QiIcon.ChevronDown, size = 22.dp, color = Color(0xFF141414))
                 }
             }
-        }
-    } else {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 10.dp,
-            border = cardBorderStroke(),
-            modifier = Modifier.widthIn(min = 280.dp, max = 320.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
+
+            // 消息列表（主对话）
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp,
+                ),
             ) {
-                // 顶栏：头像、名字、收起
+                var lastShown = 0L
+                messages.forEachIndexed { index, message ->
+                    val showTime = when {
+                        index == 0 -> message.at > 0
+                        message.at > 0 && message.at - lastShown > 5 * 60_000L -> true
+                        else -> false
+                    }
+                    item(key = "time-$index") {
+                        if (showTime) {
+                            Text(
+                                text = petTimeLabel(message.at),
+                                fontSize = 14.sp,
+                                color = Color(0xFFB0B0B0),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (message.at > 0) lastShown = message.at
+                    item(key = "msg-$index") {
+                        PetBubbleRow(message)
+                    }
+                }
+            }
+
+            // 输入条
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp)
+                    .height(48.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.padding(start = 18.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BotFace(bot = bot, mood = FaceMood.IDLE, size = 34.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        bot.name.ifBlank { "桌宠" },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        shape = CircleShape,
-                        modifier = Modifier.size(30.dp).pointerInput(Unit) {
-                            detectTapGestures {
-                                expanded = false
-                                keyboard?.hide()
-                                focusManager.clearFocus(force = true)
-                                onTypingChanged(false)
-                            }
-                        },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            QiIcon(QiIcon.ChevronDown, size = 15.dp, color = MaterialTheme.colorScheme.onSurface)
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (draft.isEmpty()) {
+                            Text("输入消息…", fontSize = 15.sp, color = Color(0xFF8C8C8C))
                         }
-                    }
-                }
-
-                // 消息列表
-                if (bubbles.isEmpty()) {
-                    Text(
-                        "有什么想说的？",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(bubbles) { bubble ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = if (bubble.fromMe) Arrangement.End else Arrangement.Start,
-                            ) {
-                                Surface(
-                                    color = if (bubble.fromMe) MaterialTheme.colorScheme.onSurface
-                                    else MaterialTheme.colorScheme.background,
-                                    shape = RoundedCornerShape(14.dp),
-                                ) {
-                                    Text(
-                                        text = bubble.text,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        color = if (bubble.fromMe) MaterialTheme.colorScheme.surface
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 输入框
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
                         BasicTextField(
                             value = draft,
                             onValueChange = { draft = it },
-                            textStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
-                            modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 15.sp, color = Color(0xFF141414)),
+                            cursorBrush = SolidColor(Color(0xFF141414)),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            shape = CircleShape,
-                            modifier = Modifier.size(28.dp).pointerInput(Unit) {
-                                detectTapGestures {
-                                    val text = draft.trim()
-                                    if (text.isNotEmpty()) {
-                                        onSend(text)
-                                        draft = ""
-                                    }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (draft.isBlank()) Color(0xFFE2E2E2) else Color(0xFF1C1C1C))
+                            .clickable {
+                                val text = draft.trim()
+                                if (text.isNotEmpty()) {
+                                    onSend(text)
+                                    draft = ""
                                 }
                             },
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                QiIcon(QiIcon.ArrowUp, size = 14.dp, color = MaterialTheme.colorScheme.surface)
-                            }
-                        }
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        QiIcon(
+                            QiIcon.ArrowUp,
+                            size = 20.dp,
+                            color = if (draft.isBlank()) Color(0xFF8E8E8E) else Color.White,
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PetBubbleRow(message: PetMessage) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start,
+    ) {
+        Surface(
+            color = if (message.fromMe) Color(0xFF1C1C1C) else Color(0xFFEFEFEF),
+            shape = RoundedCornerShape(18.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (message.isError) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .background(Color(0xFFD9372B), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = message.text,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    color = if (message.fromMe) Color.White else Color(0xFF141414),
+                )
+            }
+        }
+    }
+}
+
+/** 展开图标：右上角 + 左下角两个直角括号（BotHub 顶栏那个）。 */
+@Composable
+private fun ExpandGlyph(size: androidx.compose.ui.unit.Dp, color: Color) {
+    Canvas(modifier = Modifier.size(size)) {
+        val u = this.size.minDimension / 24f
+        val w = 2.1f * u
+        val stroke = Stroke(width = w, cap = StrokeCap.Round)
+        // 右上角括号
+        drawLine(color, Offset(13f * u, 6.5f * u), Offset(17.5f * u, 6.5f * u), w, StrokeCap.Round)
+        drawLine(color, Offset(17.5f * u, 6.5f * u), Offset(17.5f * u, 11f * u), w, StrokeCap.Round)
+        // 左下角括号
+        drawLine(color, Offset(11f * u, 17.5f * u), Offset(6.5f * u, 17.5f * u), w, StrokeCap.Round)
+        drawLine(color, Offset(6.5f * u, 17.5f * u), Offset(6.5f * u, 13f * u), w, StrokeCap.Round)
+        stroke
+    }
+}
+
+/** 面板里的时间分隔：近 7 天显示「周X HH:mm」，更早显示「M月d日 HH:mm」。 */
+internal fun petTimeLabel(at: Long): String {
+    if (at <= 0) return ""
+    val zone = ZoneId.systemDefault()
+    val time = Instant.ofEpochMilli(at).atZone(zone)
+    val now = ZonedDateTime.now(zone)
+    val clock = "%02d:%02d".format(time.hour, time.minute)
+    val recent = time.toLocalDate().isAfter(now.toLocalDate().minusDays(7))
+    return if (recent) {
+        val weekday = when (time.dayOfWeek.value) {
+            1 -> "周一"
+            2 -> "周二"
+            3 -> "周三"
+            4 -> "周四"
+            5 -> "周五"
+            6 -> "周六"
+            else -> "周日"
+        }
+        "$weekday $clock"
+    } else {
+        "${time.monthValue}月${time.dayOfMonth}日 $clock"
     }
 }

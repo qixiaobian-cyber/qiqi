@@ -83,19 +83,47 @@ class ImAgent(private val context: Context) {
         // 同一个会话串行（否则两次「读会话→追加→save」会互相覆盖），不同会话可并行
         val lock = locks.getOrPut(sessionKey(incoming)) { Mutex() }
         lock.withLock {
-            runCatching { reply(incoming, botId) }
+            runCatching { reply(incoming, botId, null) }
                 .getOrElse { error -> "处理失败了：${error.message ?: "未知错误"}" }
         }
     }
 
-    private suspend fun reply(incoming: ImIncoming, botId: String?): String {
+    /**
+     * 直接写进指定会话（桌宠面板用它把消息落进 Bot 的主对话）。
+     */
+    suspend fun handleInSession(sessionId: String, botId: String?, text: String): String =
+        withContext(Dispatchers.IO) {
+            val incoming = ImIncoming(
+                channelId = "pet",
+                conversationId = botId ?: "",
+                senderLabel = "桌宠",
+                text = text,
+            )
+            val lock = locks.getOrPut("session:$sessionId") { Mutex() }
+            lock.withLock {
+                runCatching { reply(incoming, botId, sessionId) }
+                    .getOrElse { error -> "处理失败了：${error.message ?: "未知错误"}" }
+            }
+        }
+
+    private suspend fun reply(incoming: ImIncoming, botId: String?, sessionIdOverride: String?): String {
         val catalog = providerStore.load()
         val provider = catalog.effectiveProvider
             ?: return "还没配置可用的模型服务，先在 App 里配一个再聊。"
         val model = catalog.effectiveModel
             ?: return "还没选择模型，先在 App 里选一个再聊。"
 
-        val session = sessionFor(incoming, botId)
+        val session = if (sessionIdOverride != null) {
+            sessionStore.load(sessionIdOverride) ?: com.qiqi.agent.data.StoredSession(
+                id = sessionIdOverride,
+                title = incoming.text.take(20).ifBlank { NEW_TITLE },
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                botId = botId,
+            )
+        } else {
+            sessionFor(incoming, botId)
+        }
         val bot = session.botId?.let { id -> botStore.load().bots.firstOrNull { it.id == id } }
         val memory = when {
             bot == null -> memoryStore
@@ -167,9 +195,10 @@ class ImAgent(private val context: Context) {
         }
 
         // 只把用户消息与最终回复落会话，注入的提示词和中间工具调用不写
+        val now = System.currentTimeMillis()
         val appended = session.messages + listOf(
-            StoredMessage(role = "user", parts = listOf(StoredPart("text", text = incoming.text))),
-            StoredMessage(role = "assistant", parts = listOf(StoredPart("text", text = finalText))),
+            StoredMessage(role = "user", parts = listOf(StoredPart("text", text = incoming.text)), at = now),
+            StoredMessage(role = "assistant", parts = listOf(StoredPart("text", text = finalText)), at = now + 1),
         )
         val saved = sessionStore.save(
             session.copy(

@@ -111,6 +111,8 @@ fun BotLookScreen(
     onPrompt: (String) -> Unit,
     style: String,
     onStyle: (String) -> Unit,
+    customStyle: String,
+    onCustomStyle: (String) -> Unit,
     slots: List<FaceSlot>,
     drawing: Boolean,
     moodDone: Int,
@@ -235,7 +237,7 @@ fun BotLookScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "一句话就够：它是什么、穿什么、什么气质。选一种风格，你的图像模型会画四张让你挑。",
+                    "一句话就够：它是什么、穿什么、什么气质。风格可以不选（由 AI 根据描述自行判断），也可以选一种或自定义。你的图像模型会画四张让你挑。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -355,9 +357,43 @@ fun BotLookScreen(
                         .horizontalScroll(screenScroll("BotLookScreen.kt:1")),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // 风格可选：默认「不指定」，由 AI 根据描述自行判断
+                    LookStyleChip("不指定", style.isEmpty()) { onStyle("") }
                     LOOK_STYLES.forEach { option ->
-                        val selected = style.ifEmpty { LOOK_STYLES.first() }
-                        LookStyleChip(option, option == selected) { onStyle(option) }
+                        LookStyleChip(option, option == style) { onStyle(option) }
+                    }
+                    LookStyleChip(CUSTOM_FACE_STYLE, style == CUSTOM_FACE_STYLE) { onStyle(CUSTOM_FACE_STYLE) }
+                }
+                if (style == CUSTOM_FACE_STYLE) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(AppRadius.Medium),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        if (customStyle.isEmpty()) {
+                            Text(
+                                "写下你想要的风格，例如：水彩绘本风、赛博朋克霓虹、北欧极简插画",
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        BasicTextField(
+                            value = customStyle,
+                            onValueChange = onCustomStyle,
+                            textStyle = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 

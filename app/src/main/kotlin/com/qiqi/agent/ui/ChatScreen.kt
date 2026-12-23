@@ -849,6 +849,8 @@ private fun PageContent(
                     onPrompt = viewModel::setBotLookPrompt,
                     style = state.botLookStyle,
                     onStyle = viewModel::setBotLookStyle,
+                    customStyle = state.botLookCustomStyle,
+                    onCustomStyle = viewModel::setBotLookCustomStyle,
                     slots = state.faceSlots,
                     drawing = state.faceDrawing,
                     moodDone = state.faceMoodDone,
@@ -1181,12 +1183,9 @@ private fun PageContent(
 @Composable
 private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     // 桌宠：进入聊天页时按当前 Bot 的设置把悬浮球拉起来
-    val petContext = androidx.compose.ui.platform.LocalContext.current
     val petBot = state.bots.firstOrNull { it.id == state.activeBotId }
     androidx.compose.runtime.LaunchedEffect(petBot?.id, petBot?.petEnabled, state.general.desktopPet) {
-        if (petBot != null && petBot.petEnabled && state.general.desktopPet) {
-            com.qiqi.agent.life.PetService.start(petContext, petBot.id)
-        }
+        viewModel.syncPetService()
     }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()

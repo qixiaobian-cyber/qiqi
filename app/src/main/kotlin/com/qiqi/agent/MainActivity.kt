@@ -174,8 +174,13 @@ class MainActivity : ComponentActivity() {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            viewModel.refreshCapabilities()
+                        when (event) {
+                            // Activity 的 onStop 比 ProcessLifecycleOwner 的 700ms 延迟更及时：
+                            // 一按 Home 就把桌宠挂回，不用等
+                            Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                            Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                            Lifecycle.Event.ON_RESUME -> viewModel.refreshCapabilities()
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)

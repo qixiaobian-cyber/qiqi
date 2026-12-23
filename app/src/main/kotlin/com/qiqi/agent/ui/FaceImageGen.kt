@@ -304,8 +304,14 @@ object FaceImageGen {
     private val PNG = "image/png".toMediaType()
 }
 
-/** nanoMuse Android 形象工作室的七种风格。 */
-enum class FaceStyle(val id: String, val label: String, val phrase: String) {
+/** 自定义风格的选项名；选中它时用用户自己填写的风格描述。 */
+const val CUSTOM_FACE_STYLE = "自定义风格"
+
+/** 不指定风格：由模型根据形象描述自行判断。 */
+const val AUTO_FACE_STYLE = ""
+
+/** nanoMuse Android 形象工作室的风格，外加真人写实一类。chibi=true 时用 Q 版措辞。 */
+enum class FaceStyle(val id: String, val label: String, val phrase: String, val chibi: Boolean = true) {
     MUSE(
         "muse", "3D 玩偶",
         "cute 3D character render in the style of a collectible vinyl toy, soft matte materials " +
@@ -318,15 +324,29 @@ enum class FaceStyle(val id: String, val label: String, val phrase: String) {
     PIXEL("pixel", "像素", "crisp pixel art, limited palette, clean silhouette"),
     LINE("line", "线条", "minimal line drawing with two accent colours on cream, confident strokes"),
     STICKER("sticker", "贴纸", "glossy sticker style, thick white outline, bold saturated colours"),
+    REALISTIC("realistic", "真人写实", "photorealistic portrait of a real person, lifelike anatomy and proportions, natural skin texture, detailed eyes and hair, soft natural light", chibi = false),
+    PHOTO("photo", "真实摄影", "real photograph shot on a DSLR, true-to-life colours, natural lighting, sharp detail, shallow depth of field", chibi = false),
+    LIFESTYLE("lifestyle", "生活纪实", "candid documentary photograph, everyday real-life setting, natural window light, unposed, subtle film tones", chibi = false),
+    CINEMA("cinema", "电影质感", "cinematic film still, dramatic lighting, anamorphic lens, subtle film grain, rich colour grading", chibi = false),
+    RENDER3D("render3d", "3D 写实", "realistic 3D render, physically based materials, detailed textures and shading, studio lighting", chibi = false),
     ;
 
     companion object {
-        fun byLabel(label: String): FaceStyle = entries.firstOrNull { it.label == label } ?: MUSE
+        fun byLabel(label: String): FaceStyle? = entries.firstOrNull { it.label == label }
     }
 }
 
-/** 与 nanoMuse 一致：同一主体的四种配色/配饰变体，白底、全身、居中。 */
-fun faceCandidatePrompt(description: String, style: FaceStyle, index: Int): String {
+/**
+ * 与 nanoMuse 一致：同一主体的四种配色/配饰变体，白底、全身、居中。
+ *
+ * stylePhrase 为空表示不指定风格，由模型按描述自行判断；chibi=null 用中性措辞（自定义风格用）。
+ */
+fun faceCandidatePrompt(
+    description: String,
+    stylePhrase: String,
+    index: Int,
+    chibi: Boolean? = true,
+): String {
     val variation = listOf(
         "variation 1: the most typical, classic colouring",
         "variation 2: a different breed or colour pattern, lighter tones",
@@ -334,9 +354,16 @@ fun faceCandidatePrompt(description: String, style: FaceStyle, index: Int): Stri
         "variation 4: a playful take — unusual colouring or a tiny outfit, slight head tilt",
     )[index % 4]
     val subject = description.trim().trimEnd('.', '。', '!', '！', ',', '，')
-    return "A cute character based on: $subject. ${style.phrase}. Full body, standing, facing the " +
-        "viewer, centred, whole figure visible with margin on all sides, big head and small body, " +
-        "friendly expression, pure white background, soft ground shadow only. $variation. " +
+    val stylePart = if (stylePhrase.isBlank()) "" else "$stylePhrase. "
+    val subjectLead = if (chibi == true) "A cute character based on: " else "A character based on: "
+    val proportion = when (chibi) {
+        true -> "big head and small body, "
+        false -> "lifelike proportions, "
+        null -> ""
+    }
+    return "$subjectLead$subject. $stylePart" +
+        "Full body, standing, facing the viewer, centred, whole figure visible with margin on all sides, " +
+        proportion + "friendly expression, pure white background, soft ground shadow only. $variation. " +
         "Square composition. No text, no watermark, no border, no props other than what is " +
         "described, one character only."
 }

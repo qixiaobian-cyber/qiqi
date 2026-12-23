@@ -537,6 +537,8 @@ data class ChatUiState(
     /** 形象页正在编辑的描述与风格，同样按 Bot 隔离。 */
     val botLookPrompt: String = "",
     val botLookStyle: String = "",
+    /** 「自定义风格」选项时用户填写的风格描述。 */
+    val botLookCustomStyle: String = "",
     val botLookOwner: String? = null,
 
     /** 聊天列表滚动位置：页面被重建时靠它回到原处。 */
@@ -1058,6 +1060,49 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val file = botStore.ensureDefault(com.qiqi.agent.data.BotDefaults.create(avatar))
         botPrefs.edit().putBoolean(KEY_DEFAULT_BOT, true).apply()
         return file
+    }
+
+    /** 七七回到前台：隐藏桌宠，并把被桌宠/后台写过的当前会话刷新一下。 */
+    fun onAppForeground() {
+        com.qiqi.agent.life.AppState.foreground = true
+        com.qiqi.agent.life.PetVisibilityRelay.setVisible(false)
+        syncPetService()
+        reloadCurrentSessionIfChanged()
+    }
+
+    /** 七七退到后台：立刻把桌宠挂出来（不等 ProcessLifecycleOwner 的 700ms 延迟）。 */
+    fun onAppBackground() {
+        com.qiqi.agent.life.AppState.foreground = false
+        com.qiqi.agent.life.PetVisibilityRelay.setVisible(true)
+        syncPetService()
+    }
+
+    /** 按当前总闸和 Bot 开关对齐桌宠服务（启动/停止）。 */
+    fun syncPetService() {
+        val app = getApplication<Application>()
+        val state = _state.value
+        val bot = state.activeBot
+        val can = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+            android.provider.Settings.canDrawOverlays(app)
+        val on = state.general.desktopPet && bot != null && bot.petEnabled && can
+        runCatching {
+            if (on && bot != null) com.qiqi.agent.life.PetService.start(app, bot.id)
+            else com.qiqi.agent.life.PetService.stop(app)
+        }
+    }
+
+    /** 后台期间桌宠可能往当前会话写了新消息：回到前台时同步过来（只在没在跑的时候）。 */
+    private fun reloadCurrentSessionIfChanged() {
+        val id = _state.value.currentSessionId ?: return
+        viewModelScope.launch {
+            if (_state.value.isRunning || _state.value.preparingSend) return@launch
+            val session = runCatching { sessionStore.load(id) }.getOrNull() ?: return@launch
+            val visible = session.messages.filterNot { it.role == "system" }
+            if (visible.size == history.size) return@launch
+            history.clear()
+            history += visible.map { it.toDomain() }
+            _state.update { it.copy(messages = toUiMessages(session)) }
+        }
     }
 
     /** 从系统重新读取无障碍授权与屏幕尺寸。回到前台时调用。 */
@@ -5655,7 +5700,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // 换了 Bot 就清空草稿，否则 A 写的形象描述会出现在 B 的输入框里
         _state.update {
             if (it.botLookOwner == id) it
-            else it.copy(botLookPrompt = "", botLookStyle = "", botLookOwner = id)
+            else it.copy(botLookPrompt = "", botLookStyle = "", botLookCustomStyle = "", botLookOwner = id)
         }
         push(Screen.BotLook(id))
     }
@@ -5665,6 +5710,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setBotLookPrompt(text: String) = _state.update { it.copy(botLookPrompt = text) }
 
     fun setBotLookStyle(style: String) = _state.update { it.copy(botLookStyle = style) }
+
+    fun setBotLookCustomStyle(style: String) = _state.update { it.copy(botLookCustomStyle = style) }
 
     fun setBackupTab(tab: Int) = _state.update { it.copy(backupTab = tab) }
 
@@ -5964,7 +6011,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(faceMessage = "还没有能画图的模型，先在供应商里配一个图像模型") }
             return
         }
-        val style = FaceStyle.byLabel(_state.value.botLookStyle)
+        val styleLabel = _state.value.botLookStyle
+        val style = FaceStyle.byLabel(styleLabel)
+        val custom = _state.value.botLookCustomStyle.trim()
+        val stylePhrase = when {
+            styleLabel == CUSTOM_FACE_STYLE -> custom
+            style != null -> style.phrase
+            else -> ""
+        }
+        // 不指定风格时让模型自己判断（中性措辞）；自定义风格也用中性措辞
+        val chibi: Boolean? = when {
+            styleLabel == CUSTOM_FACE_STYLE -> null
+            style != null -> style.chibi
+            else -> null
+        }
         _state.update {
             it.copy(
                 faceDrawing = true,
@@ -5976,7 +6036,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val context = getApplication<android.app.Application>()
             try {
                 for (index in 0 until 4) {
-                    val prompt = faceCandidatePrompt(description, style, index)
+                    val prompt = faceCandidatePrompt(description, stylePhrase, index, chibi)
                     val result = runCatching {
                         FaceImageGen.generate(provider, model, prompt)
                     }
@@ -6192,6 +6252,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         runCatching { com.qiqi.agent.life.PetService.start(app, id) }
     }
+
+    /** 切换当前 Bot 后对齐桌宠（桌宠跟着当前 Bot）。 */
+    private fun syncPetForActiveBot() = syncPetService()
 
     fun openBotLife(id: String) = push(Screen.BotLife(id))
 
