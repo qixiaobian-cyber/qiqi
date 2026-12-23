@@ -40,32 +40,64 @@ internal fun VoiceRecognitionEffects(
     val latestUseSystem by rememberUpdatedState(useSystemRecognizer)
     val latestPermissionGranted by rememberUpdatedState(onPermissionGranted)
     val callbacks by rememberUpdatedState(RecognitionCallbacks(onPartial, onResult, onError))
-    val recognizer = remember(context) {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        } else {
-            null
-        }
-    }
+    val slot = remember { RecognizerSlot() }
     var pendingPermissionRequest by remember { mutableIntStateOf(0) }
 
-    val beginRecognition = remember(recognizer, callbacks) {
-        { id: Int ->
+    /**
+     * 每次识别都新建一个 SpeechRecognizer，结束就销毁。
+     *
+     * 以前复用同一个实例、并在 startListening 前先 cancel()：部分厂商的识别服务会把这次
+     * cancel 当成 ERROR_CLIENT 立刻回调，界面上就是「语音识别已停止」。不预取消、不跨轮
+     * 复用，回调里再按实例身份核对，旧实例的迟到事件就不会打断新的一次识别。
+     */
+    val startSystem: (Int) -> Unit = { id ->
+        slot.release()
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            callbacks.onError("设备没有可用的语音识别服务，可在「语音识别」里改用第三方转写")
+        } else {
+            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
             if (recognizer == null) {
-                callbacks.onError("设备没有可用的语音识别服务")
+                callbacks.onError("语音识别服务启动失败")
             } else {
-                runCatching {
-                    recognizer.cancel()
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.SIMPLIFIED_CHINESE.toLanguageTag())
-                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                slot.recognizer = recognizer
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    private fun current(): Boolean =
+                        slot.recognizer === recognizer && latestActive && latestRequestId == id
+
+                    override fun onReadyForSpeech(params: Bundle?) = Unit
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() = Unit
+                    override fun onError(error: Int) {
+                        if (current()) callbacks.onError(errorText(error))
                     }
-                    recognizer.startListening(intent)
-                }.onFailure { callbacks.onError("语音识别启动失败：${it.message ?: "未知错误"}") }
-                id
+
+                    override fun onResults(results: Bundle?) {
+                        if (!current()) return
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull().orEmpty()
+                        callbacks.onResult(text)
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (!current()) return
+                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull().orEmpty()
+                        callbacks.onPartial(text)
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.SIMPLIFIED_CHINESE.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                }
+                runCatching { recognizer.startListening(intent) }
+                    .onFailure { callbacks.onError("语音识别启动失败：${it.message ?: "未知错误"}") }
             }
         }
     }
@@ -73,64 +105,52 @@ internal fun VoiceRecognitionEffects(
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val id = pendingPermissionRequest
         pendingPermissionRequest = 0
-        if (granted && latestActive && latestRequestId == id) {
-            if (latestUseSystem) beginRecognition(id) else latestPermissionGranted()
-        } else if (!granted && latestActive && latestRequestId == id) {
+        if (!latestActive || latestRequestId != id) return@rememberLauncherForActivityResult
+        if (granted) {
+            if (latestUseSystem) startSystem(id) else latestPermissionGranted()
+        } else {
             callbacks.onError("需要麦克风权限才能使用语音输入")
         }
     }
 
-    DisposableEffect(recognizer) {
-        if (recognizer == null) return@DisposableEffect onDispose { }
-        val listener = object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
-            override fun onError(error: Int) {
-                if (latestActive) callbacks.onError(errorText(error))
-            }
-            override fun onResults(results: Bundle?) {
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                callbacks.onResult(text)
-            }
-            override fun onPartialResults(partialResults: Bundle?) {
-                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                callbacks.onPartial(text)
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        }
-        recognizer.setRecognitionListener(listener)
-        onDispose {
-            runCatching { recognizer.cancel() }
-            recognizer.destroy()
-        }
-    }
-
-    LaunchedEffect(active, requestId, recognizer) {
+    LaunchedEffect(active, requestId) {
         if (!active) {
             pendingPermissionRequest = 0
-            runCatching { recognizer?.cancel() }
+            slot.release()
             return@LaunchedEffect
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            if (latestUseSystem) beginRecognition(requestId) else latestPermissionGranted()
+            if (latestUseSystem) startSystem(requestId) else latestPermissionGranted()
         } else {
             pendingPermissionRequest = requestId
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    DisposableEffect(lifecycleOwner, recognizer) {
+    DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && latestActive) {
-                runCatching { recognizer?.cancel() }
+                slot.release()
                 callbacks.onError("应用切到后台，语音识别已暂停")
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            slot.release()
+        }
+    }
+}
+
+/** 当前这次识别用的 SpeechRecognizer；释放时先置空再取消，避免取消回调又被当成一次失败。 */
+private class RecognizerSlot {
+    var recognizer: SpeechRecognizer? = null
+
+    fun release() {
+        val current = recognizer ?: return
+        recognizer = null
+        runCatching { current.cancel() }
+        runCatching { current.destroy() }
     }
 }
 
@@ -142,7 +162,7 @@ private data class RecognitionCallbacks(
 
 private fun errorText(code: Int): String = when (code) {
     SpeechRecognizer.ERROR_AUDIO -> "麦克风录音失败"
-    SpeechRecognizer.ERROR_CLIENT -> "语音识别已停止"
+    SpeechRecognizer.ERROR_CLIENT -> "系统识别被中断或不可用，可在「语音识别」里改用第三方转写"
     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "没有麦克风权限"
     SpeechRecognizer.ERROR_NETWORK -> "语音识别网络连接失败"
     SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时"

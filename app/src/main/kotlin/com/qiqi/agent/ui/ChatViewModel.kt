@@ -4696,6 +4696,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 长按单个气泡引用：只引用这一段，而不是整条回复。 */
+    fun quoteBubble(messageId: String, text: String) {
+        val state = _state.value
+        val message = state.messages.firstOrNull { it.id == messageId } ?: return
+        val speaker = when (message.role) {
+            UiMessage.Role.USER -> state.profile.displayName.ifBlank { "我" }
+            UiMessage.Role.ASSISTANT -> message.author
+                ?.let { id -> state.bots.firstOrNull { it.id == id }?.name }
+                ?: state.activeBot?.name
+                ?: "助手"
+            else -> return
+        }
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _state.update {
+            it.copy(quote = QuoteRef(messageId, speaker, clean), quotePickerOpen = false)
+        }
+    }
+
     fun clearQuote() = _state.update { it.copy(quote = null) }
 
     // ---------- 输入栏附件与计划 / 目标 ----------

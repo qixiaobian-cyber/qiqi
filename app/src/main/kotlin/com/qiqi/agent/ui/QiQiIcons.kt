@@ -33,7 +33,7 @@ enum class QiIcon {
     Sparkle, Robot, Mask, Cloud, Grid, Folder, Document, Upload, Keyboard, Music,
     Refresh, Flag, Copy, Share, More, Target, Shield, Mic, Image, Camera,
     Circle, CircleHalf, Info, Eye, Layers, Heart, Chart, Chat, Palette, Branch,
-    MoreVertical,
+    MoreVertical, Reply,
 }
 
 @Composable
@@ -325,6 +325,12 @@ fun QiIcon(
                 drawCircle(c, radius = 1.1f * u, center = p(8.5f, 11.5f))
                 drawCircle(c, radius = 1.1f * u, center = p(12f, 11.5f))
                 drawCircle(c, radius = 1.1f * u, center = p(15.5f, 11.5f))
+            }
+            // 引用回复：左向箭头 + 弯回来的尾巴
+            QiIcon.Reply -> {
+                poly(9f, 4.5f, 4.5f, 9.5f, 9f, 14.5f)
+                line(5f, 9.5f, 13.5f, 9.5f)
+                arc(13.5f, 14f, 4.5f, -90f, 180f)
             }
             QiIcon.Palette -> {
                 ring(12f, 12f, 8f)

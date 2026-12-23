@@ -54,6 +54,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -107,6 +110,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -1294,6 +1300,8 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
                     menuMessageId = state.menuMessageId,
                     onSpeak = viewModel::toggleSpeak,
                     onCopy = viewModel::copyMessage,
+                    onDelete = viewModel::deleteMessage,
+                    onQuoteBubble = viewModel::quoteBubble,
                     onRegenerate = viewModel::regenerate,
                     onShare = viewModel::shareMessage,
                     onMenu = viewModel::openMessageMenu,
@@ -1571,7 +1579,6 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
         if (menuMessage != null) {
             MessageActionSheet(
                 canRegenerate = menuMessage.id == state.messages.lastOrNull { it.role == UiMessage.Role.ASSISTANT }?.id,
-                onCopy = { viewModel.copyMessage(menuMessage.text) },
                 onSelectText = { viewModel.startTextSelection(menuMessage.id) },
                 onSpeak = { viewModel.toggleSpeak(menuMessage.id) },
                 onRegenerate = viewModel::regenerate,
@@ -2380,6 +2387,9 @@ private fun MessageList(
     menuMessageId: String?,
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
+    onDelete: (String) -> Unit = {},
+    /** 长按单条气泡后「引用回复」：只引用这一段，而不是整条消息。 */
+    onQuoteBubble: (String, String) -> Unit = { _, _ -> },
     onRegenerate: () -> Unit,
     onShare: (String) -> Unit,
     onMenu: (String) -> Unit,
@@ -2565,6 +2575,8 @@ private fun MessageList(
                 isLast = message.id == latestMessageId,
                 onSpeak = onSpeak,
                 onCopy = onCopy,
+                onDelete = onDelete,
+                onQuoteBubble = onQuoteBubble,
                 onRegenerate = onRegenerate,
                 onShare = onShare,
                 onMenu = onMenu,
@@ -2872,6 +2884,8 @@ private fun MessageItem(
     isLast: Boolean = false,
     onSpeak: (String) -> Unit = {},
     onCopy: (String) -> Unit = {},
+    onDelete: (String) -> Unit = {},
+    onQuoteBubble: (String, String) -> Unit = { _, _ -> },
     onRegenerate: () -> Unit = {},
     onShare: (String) -> Unit = {},
     onMenu: (String) -> Unit = {},
@@ -3057,6 +3071,9 @@ private fun MessageItem(
                                 isError = message.isError,
                                 look = look,
                                 selecting = selectingText,
+                                onBubbleCopy = onCopy,
+                                onBubbleQuote = { paragraph -> onQuoteBubble(message.id, paragraph) },
+                                onBubbleDelete = { onDelete(message.id) },
                             )
                         }
                         clips.forEach { clip ->
@@ -3084,6 +3101,9 @@ private fun MessageItem(
                             isError = message.isError,
                             look = look,
                             selecting = selectingText,
+                            onBubbleCopy = onCopy,
+                            onBubbleQuote = { paragraph -> onQuoteBubble(message.id, paragraph) },
+                            onBubbleDelete = { onDelete(message.id) },
                         )
                     }
 
@@ -3098,7 +3118,6 @@ private fun MessageItem(
                             steps = turnSteps,
                             contextUsage = contextUsage,
                             onSpeak = onSpeak,
-                            onCopy = onCopy,
                             onRegenerate = onRegenerate,
                             onMenu = onMenu,
                             onUsage = onUsage,
@@ -3203,34 +3222,61 @@ private fun ImagePreviewDialog(dataUrl: String, onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AssistantText(
     text: String,
     isError: Boolean,
     look: com.qiqi.agent.ui.theme.Appearance,
     selecting: Boolean = false,
+    onBubbleCopy: ((String) -> Unit)? = null,
+    onBubbleQuote: ((String) -> Unit)? = null,
+    onBubbleDelete: (() -> Unit)? = null,
 ) {
     val color = if (isError) MaterialTheme.colorScheme.error
     else MaterialTheme.colorScheme.onBackground
 
     if (look.messageStyle == com.qiqi.agent.data.MessageStyle.BUBBLE) {
         val paragraphs = remember(text) { assistantParagraphs(text) }
+        // 长按哪一条气泡就在哪一条旁边弹菜单（BotHub 那样），复制、引用都只作用于这一条。
+        var menuParagraph by remember(text) { mutableStateOf<String?>(null) }
         val content: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 paragraphs.forEach { paragraph ->
                     val rendered = remember(paragraph) { MarkdownText.render(paragraph) }
-                    Surface(
-                        color = assistantBubbleColor(),
-                        shape = AssistantBubbleShape,
-                        modifier = Modifier.widthIn(max = 320.dp),
-                    ) {
-                        Text(
-                            text = rendered,
-                            fontSize = look.sp(16f),
-                            lineHeight = look.sp(24f),
-                            color = color,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
+                    Box {
+                        Surface(
+                            color = assistantBubbleColor(),
+                            shape = AssistantBubbleShape,
+                            modifier = Modifier
+                                .widthIn(max = 320.dp)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { menuParagraph = paragraph },
+                                ),
+                        ) {
+                            Text(
+                                text = rendered,
+                                fontSize = look.sp(16f),
+                                lineHeight = look.sp(24f),
+                                color = color,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
+                        if (menuParagraph == paragraph) {
+                            BubblePressMenu(
+                                onDismiss = { menuParagraph = null },
+                                onQuote = onBubbleQuote?.let { quote ->
+                                    { menuParagraph = null; quote(paragraph) }
+                                },
+                                onCopy = onBubbleCopy?.let { copy ->
+                                    { menuParagraph = null; copy(paragraph) }
+                                },
+                                onDelete = onBubbleDelete?.let { delete ->
+                                    { menuParagraph = null; delete() }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -3238,15 +3284,94 @@ private fun AssistantText(
         if (selecting) SelectionContainer { content() } else content()
     } else {
         val rendered = remember(text) { MarkdownText.render(compactBlankLines(text)) }
+        var menuOpen by remember(text) { mutableStateOf(false) }
         val body: @Composable () -> Unit = {
-            Text(
-                text = rendered,
-                fontSize = look.sp(16f),
-                lineHeight = look.sp(26f),
-                color = color,
-            )
+            Box {
+                Text(
+                    text = rendered,
+                    fontSize = look.sp(16f),
+                    lineHeight = look.sp(26f),
+                    color = color,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = { menuOpen = true },
+                    ),
+                )
+                if (menuOpen) {
+                    BubblePressMenu(
+                        onDismiss = { menuOpen = false },
+                        onQuote = onBubbleQuote?.let { quote -> { menuOpen = false; quote(text) } },
+                        onCopy = onBubbleCopy?.let { copy -> { menuOpen = false; copy(text) } },
+                        onDelete = onBubbleDelete?.let { delete -> { menuOpen = false; delete() } },
+                    )
+                }
+            }
         }
         if (selecting) SelectionContainer { body() } else body()
+    }
+}
+
+/**
+ * 长按单条气泡弹出的操作菜单（BotHub 那种贴在气泡旁边的小卡片）。
+ *
+ * 只对当前这一条气泡生效：复制复制这一段文字，引用只引用这一段，删除删整条回复。
+ */
+@Composable
+private fun BubblePressMenu(
+    onDismiss: () -> Unit,
+    onQuote: (() -> Unit)?,
+    onCopy: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+) {
+    Popup(
+        onDismissRequest = onDismiss,
+        popupPositionProvider = object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val gap = 8
+                val x = anchorBounds.left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+                val below = anchorBounds.bottom + gap
+                val above = anchorBounds.top - popupContentSize.height - gap
+                val y = if (below + popupContentSize.height <= windowSize.height) below else above.coerceAtLeast(gap)
+                return IntOffset(x, y)
+            }
+        },
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 10.dp,
+            border = cardBorderStroke(),
+        ) {
+            Column(modifier = Modifier.width(184.dp).padding(vertical = 6.dp)) {
+                onQuote?.let { BubbleMenuItem(QiIcon.Reply, "引用回复", it) }
+                onCopy?.let { BubbleMenuItem(QiIcon.Copy, "复制", it) }
+                onDelete?.let { BubbleMenuItem(QiIcon.Trash, "删除这条回复", it, destructive = true) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleMenuItem(
+    icon: QiIcon,
+    label: String,
+    onClick: () -> Unit,
+    destructive: Boolean = false,
+) {
+    val tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QiIcon(icon, size = 18.dp, color = tint)
+        Spacer(Modifier.width(12.dp))
+        Text(label, fontSize = 15.sp, color = tint)
     }
 }
 
@@ -3264,19 +3389,17 @@ private fun AssistantActions(
     steps: Int,
     contextUsage: ContextUsage?,
     onSpeak: (String) -> Unit,
-    onCopy: (String) -> Unit,
     onRegenerate: () -> Unit,
     onMenu: (String) -> Unit,
     onUsage: (String) -> Unit,
 ) {
     Column {
-        // 没有正文时不摆操作图标：复制、朗读、分享一个空字符串都没有意义，
+        // 没有正文时不摆操作图标：朗读、分享一个空字符串都没有意义，
         // 只把用量留下来（截断或空回复时那一行仍然有用）。
-        // 常用动作直接摆出来。全塞进「…」会让它看起来像正文的一部分，
-        // 而且这个位置离正文太近，分不清是内容还是工具。
+        // 整条回复的复制键去掉了：回复由多条气泡组成，合起来复制不贴合任何一条；
+        // 复制改成长按单条气泡（见 AssistantText），这里只把剩余动作摆出来。
         if (message.text.isNotBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(QiIcon.Copy) { onCopy(message.text) }
                 if (showRegenerate) ActionIcon(QiIcon.Refresh) { onRegenerate() }
                 ActionIcon(if (speaking) QiIcon.Stop else QiIcon.Speaker) { onSpeak(message.id) }
                 ActionIcon(QiIcon.MoreVertical) { onMenu(message.id) }
@@ -3357,7 +3480,6 @@ private fun UsageMetricsRow(
 @Composable
 private fun MessageActionSheet(
     canRegenerate: Boolean,
-    onCopy: () -> Unit,
     onSelectText: () -> Unit,
     onSpeak: () -> Unit,
     onRegenerate: () -> Unit,
@@ -3392,7 +3514,6 @@ private fun MessageActionSheet(
                     ),
             )
             Spacer(Modifier.height(8.dp))
-            SheetItem(QiIcon.Copy, "复制", onCopy)
             SheetItem(QiIcon.Document, "选择文字", onSelectText)
             SheetItem(QiIcon.Speaker, "朗读", onSpeak)
             if (canRegenerate) SheetItem(QiIcon.Refresh, "重新生成", onRegenerate)

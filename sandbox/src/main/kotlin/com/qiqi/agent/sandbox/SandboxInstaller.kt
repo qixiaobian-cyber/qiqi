@@ -181,7 +181,7 @@ class SandboxInstaller(private val layout: SandboxLayout) {
     }
 
     /** 把一个 apk（两段 gzip）里的数据段解到 target。 */
-    private fun extractApk(apk: File, target: File) {
+    internal fun extractApk(apk: File, target: File) {
         target.mkdirs()
         gzipMembers(apk.readBytes()).forEach { member ->
             // 数据段才是 tar：tar 头里偏移 257 处是 "ustar"
@@ -193,23 +193,30 @@ class SandboxInstaller(private val layout: SandboxLayout) {
     }
 
     private fun extractTarStream(tar: TarArchiveInputStream, target: File, onEntry: (Int) -> Unit) {
-        val root = target.canonicalFile
+        val root = target.absoluteFile.toPath().normalize()
         var count = 0
         while (true) {
             val entry = tar.nextEntry as? TarArchiveEntry ?: break
             onEntry(++count)
-            val out = File(root, entry.name).canonicalFile
+            // 只做词法归一化，不解析符号链接：rootfs 里满是 usr/bin/xxx -> busybox 这类链接，
+            // canonicalFile 会把已存在的链接解析成目标路径（重装 / 重试时就会删掉目标文件、
+            // 把文件写到别处，报出「npm-cli.js: open failed: ENOENT」这种错）。
+            val outPath = root.resolve(entry.name).normalize()
             // 防越界：压缩包不能写到 rootfs 之外
-            if (!out.path.startsWith(root.path)) {
+            if (!outPath.startsWith(root)) {
                 throw SecurityException("压缩包包含越界路径：${entry.name}")
             }
+            val out = outPath.toFile()
             when {
-                entry.isDirectory -> out.mkdirs()
+                entry.isDirectory -> {
+                    if (isLink(out) || (out.exists() && !out.isDirectory)) out.delete()
+                    out.mkdirs()
+                }
 
                 entry.isSymbolicLink -> {
                     out.parentFile?.mkdirs()
-                    // 先删掉可能存在的旧文件，否则创建符号链接会失败
-                    out.delete()
+                    // 先删掉可能存在的旧文件（含同名软链接），否则创建符号链接会失败
+                    if (out.exists() || isLink(out)) out.delete()
                     runCatching {
                         java.nio.file.Files.createSymbolicLink(
                             out.toPath(),
@@ -220,19 +227,25 @@ class SandboxInstaller(private val layout: SandboxLayout) {
 
                 entry.isLink -> {
                     out.parentFile?.mkdirs()
-                    val source = File(root, entry.linkName)
-                    out.delete()
+                    val source = root.resolve(entry.linkName).normalize().toFile()
+                    if (out.exists() || isLink(out)) out.delete()
                     runCatching { java.nio.file.Files.createLink(out.toPath(), source.toPath()) }
                 }
 
                 else -> {
                     out.parentFile?.mkdirs()
+                    // 同名处若是软链接，outputStream 会顺着链接写到别处：先删掉链接本身
+                    if (isLink(out) || out.isDirectory) out.delete()
                     out.outputStream().buffered().use { tar.copyTo(it) }
                     applyMode(out, entry.mode)
                 }
             }
         }
     }
+
+    /** 判断文件本身是不是符号链接（不跟随链接）。 */
+    private fun isLink(file: File): Boolean =
+        runCatching { java.nio.file.Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 
     /**
      * 拆出 gzip 的每一段。
