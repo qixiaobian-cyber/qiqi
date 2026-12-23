@@ -137,6 +137,7 @@ fun SessionDrawer(
         }
 
         LazyColumn(
+            state = screenListScroll("sessions"),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 18.dp),
         ) {

@@ -50,6 +50,17 @@ data class VoiceOption(
     val description: String = "",
 )
 
+/** 语音识别的独立协议；天翼短语音使用 PCM Base64，不走 OpenAI 的 multipart。 */
+enum class SpeechApiProtocol(val id: String, val label: String) {
+    OPENAI("openai", "OpenAI 兼容"),
+    TELEAI_SHORT("teleai-short", "天翼短语音识别"),
+    TELEAI_XING_STREAM("teleai-xing-stream", "天翼 Xing 实时识别");
+
+    companion object {
+        fun from(id: String?): SpeechApiProtocol = entries.firstOrNull { it.id == id } ?: OPENAI
+    }
+}
+
 /**
  * 独立的语音识别服务配置。和 TTS 一样可以同时保存多家，
  * 每家的地址、Key、模型和语言互不覆盖。
@@ -58,6 +69,7 @@ data class SpeechProviderProfile(
     val id: String,
     val name: String,
     val baseUrl: String,
+    val protocol: SpeechApiProtocol = SpeechApiProtocol.OPENAI,
     val apiKey: String = "",
     val model: String = "whisper-1",
     val transcribePath: String = "/audio/transcriptions",
@@ -82,6 +94,80 @@ data class SpeechProviderProfile(
             id = UUID.randomUUID().toString(),
             name = "识别服务 $index",
         ).copy(baseUrl = "")
+
+        fun teleai() = SpeechProviderProfile(
+            id = UUID.randomUUID().toString(),
+            name = "天翼 AI 短语音识别",
+            baseUrl = "https://api-maas.teleai.com.cn",
+            protocol = SpeechApiProtocol.TELEAI_SHORT,
+            model = "2202011",
+            transcribePath = "/aipaas/voice/v1/asr/short",
+            modelsPath = "",
+            apiKeyHeader = "Authorization",
+            apiKeyPrefix = "Bearer ",
+            language = "zh",
+            models = listOf(VoiceModelOption("2202011", "短语音识别（60 秒内）")),
+        )
+
+        fun teleaiXingStreaming() = teleai().copy(
+            id = UUID.randomUUID().toString(),
+            name = "天翼 Xing-Audio4.0-ASR-Streaming",
+            protocol = SpeechApiProtocol.TELEAI_XING_STREAM,
+            model = "8005200076",
+            transcribePath = "/aipaas/voice/v1/xingAsrStreaming/llm-asr",
+            models = listOf(VoiceModelOption("8005200076", "Xing-Audio4.0-ASR-Streaming")),
+        )
+
+        fun xingAudioPreview() = SpeechProviderProfile(
+            id = UUID.randomUUID().toString(),
+            name = "Xing-Audio4.0-ASR（硅基流动）",
+            baseUrl = "https://api.siliconflow.cn/v1",
+            protocol = SpeechApiProtocol.OPENAI,
+            model = "XingChenAGI/Xing-Audio4.0-ASR-Preview",
+            transcribePath = "/audio/transcriptions",
+            modelsPath = "",
+            language = "zh",
+            models = listOf(VoiceModelOption("XingChenAGI/Xing-Audio4.0-ASR-Preview")),
+        )
+    }
+
+    fun withProtocol(next: SpeechApiProtocol): SpeechProviderProfile = when (next) {
+        SpeechApiProtocol.OPENAI -> copy(
+            protocol = next,
+            baseUrl = if (baseUrl.contains("teleai.com.cn")) "https://api.openai.com/v1" else baseUrl,
+            model = if (model == "2202011" || model == "8005200076") "whisper-1" else model,
+            transcribePath = "/audio/transcriptions",
+            modelsPath = "/models",
+            apiKeyHeader = "Authorization",
+            apiKeyPrefix = "Bearer ",
+            models = emptyList(),
+        )
+        SpeechApiProtocol.TELEAI_SHORT -> copy(
+            protocol = next,
+            baseUrl = teleAiBaseUrl(baseUrl),
+            model = "2202011",
+            transcribePath = "/aipaas/voice/v1/asr/short",
+            modelsPath = "",
+            apiKeyHeader = "Authorization",
+            apiKeyPrefix = "Bearer ",
+            models = listOf(VoiceModelOption("2202011", "短语音识别（60 秒内）")),
+        )
+        SpeechApiProtocol.TELEAI_XING_STREAM -> copy(
+            protocol = next,
+            baseUrl = teleAiBaseUrl(baseUrl),
+            model = "8005200076",
+            transcribePath = "/aipaas/voice/v1/xingAsrStreaming/llm-asr",
+            modelsPath = "",
+            apiKeyHeader = "Authorization",
+            apiKeyPrefix = "Bearer ",
+            models = listOf(VoiceModelOption("8005200076", "Xing-Audio4.0-ASR-Streaming")),
+        )
+    }
+
+    private fun teleAiBaseUrl(current: String): String {
+        val base = current.trim().trimEnd('/')
+        if (base.isBlank() || base.contains("openai.com")) return "https://api-maas.teleai.com.cn"
+        return base.removeSuffix("/v1")
     }
 }
 
@@ -199,6 +285,7 @@ private data class StoredSpeechProvider(
     val id: String,
     val name: String,
     val baseUrl: String,
+    val protocol: String = SpeechApiProtocol.OPENAI.id,
     val model: String,
     val transcribePath: String,
     val modelsPath: String,
@@ -353,6 +440,7 @@ class VoiceStore(context: Context) {
                 id = profile.id,
                 name = profile.name,
                 baseUrl = profile.baseUrl,
+                protocol = profile.protocol.id,
                 model = profile.model,
                 transcribePath = profile.transcribePath,
                 modelsPath = profile.modelsPath,
@@ -379,6 +467,7 @@ class VoiceStore(context: Context) {
         id = id,
         name = name,
         baseUrl = baseUrl,
+        protocol = SpeechApiProtocol.from(protocol),
         apiKey = secure.getString(speechKeyName(id), "").orEmpty(),
         model = model,
         transcribePath = transcribePath,

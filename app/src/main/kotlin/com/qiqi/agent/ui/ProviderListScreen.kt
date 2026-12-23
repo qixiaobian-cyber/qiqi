@@ -111,6 +111,7 @@ fun ProviderListScreen(
             }
         } else {
             LazyColumn(
+                state = screenListScroll("providers"),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp),

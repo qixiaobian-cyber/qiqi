@@ -167,7 +167,7 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
 
     // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置。
     // 必须放在下面三个全屏浮层的 early return 之前：从供应商编辑页 pop 回来时这里不重建，位置才不丢。
-    val settingsScroll = rememberScrollState()
+    val settingsScroll = screenScroll("ChatScreen.kt:0")
 
     // 首次启动的账号页：优先级最高，跳过或登录后不再出现
     if (state.showWelcome) {
@@ -1125,6 +1125,9 @@ private fun PageContent(
             onChange = viewModel::mutateVoice,
             onProviderField = viewModel::updateSpeechProviderField,
             onAddProvider = viewModel::addSpeechProvider,
+            onAddTeleAiShortProvider = viewModel::addTeleAiShortSpeechProvider,
+            onAddTeleAiXingProvider = viewModel::addTeleAiXingSpeechProvider,
+            onAddXingPreviewProvider = viewModel::addXingAudioPreviewProvider,
             onRemoveProvider = viewModel::removeSpeechProvider,
             onRefreshModels = viewModel::refreshSpeechModels,
             onBack = viewModel::back,
@@ -1678,9 +1681,14 @@ private fun ChatTopBar(
         // 中间：上面头像（点头像进详情），下面名字胶囊（点名字切 Bot）
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val bot = state.activeBot
+            // 有动作时（干活、等待、刚完成）形象放大一档，情绪通过体型也看得见
+            val busyFace = state.faceMood == FaceMood.WORKING ||
+                state.faceMood == FaceMood.WAITING || state.faceMood == FaceMood.HAPPY
+            val faceBox = if (busyFace) 76.dp else 64.dp
+            val faceSize = if (busyFace) 70.dp else 58.dp
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(faceBox)
                     .controlSurface(corner = 32.dp, hazeState = hazeState)
                     .rowPress(onProfile),
                 contentAlignment = Alignment.Center,
@@ -1692,7 +1700,7 @@ private fun ChatTopBar(
                     }
                 } else if (bot != null) {
                     // 头像会跟着当前状态动：干活中点头、等你回复歪头、搞定弹一下
-                    BotFace(bot = bot, mood = state.faceMood, size = 58.dp)
+                    BotFace(bot = bot, mood = state.faceMood, size = faceSize)
                 } else {
                     DefaultBotAvatar()
                 }
@@ -1915,7 +1923,7 @@ private fun BotSwitcherSheet(
             } else {
                 Column(
                     modifier = Modifier
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(screenScroll("ChatScreen.kt:1"))
                         .padding(vertical = 8.dp),
                 ) {
                     bots.forEach { bot ->
@@ -2789,55 +2797,11 @@ internal fun buildRows(messages: List<UiMessage>): List<MessageRow> {
         index++
     }
 
-    // 一轮里工具行是跑到一半追加的，正文又回填到更早那条助手消息上，
-    // 直接按消息顺序渲染会让工具调用落在回复下面。这里按轮重排：
-    // 过程行（思考、工具）在前，带正文的回复在后，才符合「先做后说」的阅读顺序。
-    // 工具行在消息列表里追加在正文之后（正文回填到更早那条助手消息），
-    // 直接渲染会落在回复下面。这里把连续的工具块挪到它所属回复之前：
-    // 后面还有正文就插在那条正文前；没有就插到本轮最后一条正文前。
-    // 群聊里每段发言各自带工具，这样挪不会跨发言人。
-    val ordered = mutableListOf<MessageRow>()
-    var pendingTools = mutableListOf<MessageRow>()
-    fun flushBefore(anchor: MessageRow?) {
-        if (pendingTools.isEmpty()) return
-        val tools = pendingTools
-        pendingTools = mutableListOf()
-        if (anchor == null) {
-            ordered += tools
-            return
-        }
-        val index = ordered.indexOfFirst { it === anchor }
-        if (index >= 0) ordered.addAll(index, tools) else ordered += tools
-    }
-    rows.forEach { row ->
-        if (row.message.role == UiMessage.Role.TOOL) {
-            pendingTools += row
-            return@forEach
-        }
-        if (row.turnKey != pendingTools.firstOrNull()?.turnKey) {
-            // 换轮了：上一轮的工具挂到上一轮最后一条助手行前（含还在想的省略号）
-            val anchorTurn = pendingTools.firstOrNull()?.turnKey
-            val lastAssistant = ordered.lastOrNull {
-                it.turnKey == anchorTurn && it.message.role == UiMessage.Role.ASSISTANT
-            }
-            flushBefore(lastAssistant)
-        }
-        if (row.message.role == UiMessage.Role.ASSISTANT && row.message.text.isNotBlank()) {
-            flushBefore(row)
-        }
-        ordered += row
-    }
-    pendingTools.firstOrNull()?.let {
-        val lastAssistant = ordered.lastOrNull { row ->
-            row.turnKey == it.turnKey && row.message.role == UiMessage.Role.ASSISTANT
-        }
-        flushBefore(lastAssistant)
-    }
-
+    // 消息本身按模型事件顺序分段写入：旁白、工具调用、后续旁白自然交错。
     val stepsByTurn = mutableMapOf<String, Int>()
-    ordered.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
-    return ordered.mapIndexed { i, row ->
-        val previous = ordered.getOrNull(i - 1)?.message
+    rows.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
+    return rows.mapIndexed { i, row ->
+        val previous = rows.getOrNull(i - 1)?.message
         row.copy(
             showAvatar = previous?.role != row.message.role,
             turnSteps = stepsByTurn[row.turnKey] ?: 0,
@@ -4121,7 +4085,7 @@ private fun ProcessSheet(data: ProcessSheetData, onDismiss: () -> Unit) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(screenScroll("ChatScreen.kt:2"))
                         .padding(horizontal = 20.dp),
                 ) {
                     when (data) {
@@ -4752,7 +4716,7 @@ private fun ComposerChips(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScroll(screenScroll("ChatScreen.kt:3")),
     ) {
         state.attachments.forEach { attachment ->
             AttachmentChip(attachment = attachment, onRemove = { onRemoveAttachment(attachment.id) })
@@ -5034,13 +4998,43 @@ private fun PendingHandOver.toolLabel(): String = when (toolName) {
 
 @Composable
 private fun ApprovalDialog(approval: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
-    AlertDialog(
+    Dialog(
         onDismissRequest = { onDecision(ApprovalDecision.DENY) },
-        shape = RoundedCornerShape(AppRadius.Large),
-        containerColor = MaterialTheme.colorScheme.surface,
-        text = { ApprovalBody(approval) },
-        confirmButton = { ApprovalActions(approval, onDecision) },
-    )
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onDecision(ApprovalDecision.DENY) },
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .shadow(20.dp, RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large), clip = false)
+                    .clip(RoundedCornerShape(topStart = AppRadius.Large, topEnd = AppRadius.Large))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
+                            RoundedCornerShape(50),
+                        ),
+                )
+                Spacer(Modifier.height(12.dp))
+                ApprovalBody(approval)
+                Spacer(Modifier.height(16.dp))
+                ApprovalActions(approval, onDecision)
+            }
+        }
+    }
 }
 
 /** 把 data:image/...;base64,xxx 解码成 Bitmap。解码失败返回 null，不崩界面。 */

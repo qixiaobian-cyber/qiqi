@@ -71,7 +71,7 @@ fun AppearanceScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("AppearanceScreen.kt:0"))
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

@@ -63,7 +63,7 @@ fun StatsScreen(stats: UsageStats, onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("StatsScreen.kt:0"))
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

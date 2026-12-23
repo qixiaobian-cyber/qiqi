@@ -119,7 +119,7 @@ fun BotProfileScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("BotProfileScreen.kt:0"))
                 .navigationBarsPadding(),
         ) {
             when (pane) {

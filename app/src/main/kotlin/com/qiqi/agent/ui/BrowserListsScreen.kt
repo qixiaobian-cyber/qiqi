@@ -64,6 +64,7 @@ fun BrowserTabsScreen(
             )
         } else {
             LazyColumn(
+                state = screenListScroll("browser-tabs"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 14.dp,
@@ -129,6 +130,7 @@ fun BrowserBookmarksScreen(
             )
         } else {
             LazyColumn(
+                state = screenListScroll("browser-bookmarks"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 14.dp,
@@ -181,6 +183,7 @@ fun BrowserHistoryScreen(
             )
         } else {
             LazyColumn(
+                state = screenListScroll("browser-history"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 14.dp,

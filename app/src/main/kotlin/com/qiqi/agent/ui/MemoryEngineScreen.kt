@@ -95,7 +95,7 @@ fun MemoryEngineScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("MemoryEngineScreen.kt:0"))
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),

@@ -180,6 +180,7 @@ fun ModelRolePickerScreen(
         }
 
         LazyColumn(
+            state = screenListScroll("model-role-picker:${role.label}"),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -157,6 +157,50 @@ class VoiceCatalogClientTest {
     }
 
     @Test
+    fun `teleai short profile uses its own pcm endpoint`() {
+        val profile = SpeechProviderProfile.teleai()
+
+        assertEquals(SpeechApiProtocol.TELEAI_SHORT, profile.protocol)
+        assertEquals("https://api-maas.teleai.com.cn", profile.baseUrl)
+        assertEquals("2202011", profile.model)
+        assertEquals("/aipaas/voice/v1/asr/short", profile.transcribePath)
+        assertEquals("Bearer ", profile.apiKeyPrefix)
+    }
+
+    @Test
+    fun `speech protocol switch fills matching preset`() {
+        val xing = SpeechProviderProfile.default().withProtocol(SpeechApiProtocol.TELEAI_XING_STREAM)
+        assertEquals(SpeechApiProtocol.TELEAI_XING_STREAM, xing.protocol)
+        assertEquals("https://api-maas.teleai.com.cn", xing.baseUrl)
+        assertEquals("8005200076", xing.model)
+        assertEquals("/aipaas/voice/v1/xingAsrStreaming/llm-asr", xing.transcribePath)
+
+        val short = SpeechProviderProfile.teleaiXingStreaming().withProtocol(SpeechApiProtocol.TELEAI_SHORT)
+        assertEquals(SpeechApiProtocol.TELEAI_SHORT, short.protocol)
+        assertEquals("2202011", short.model)
+        assertEquals("/aipaas/voice/v1/asr/short", short.transcribePath)
+
+        val preview = SpeechProviderProfile.xingAudioPreview()
+        assertEquals(SpeechApiProtocol.OPENAI, preview.protocol)
+        assertEquals("https://api.siliconflow.cn/v1", preview.baseUrl)
+        assertEquals("XingChenAGI/Xing-Audio4.0-ASR-Preview", preview.model)
+    }
+
+    @Test
+    fun `teleai short response parser reads sentence texts`() {
+        val raw = """{"code":10000,"result":{"sentences":[{"texts":"你好"},{"texts":"世界"}]}}"""
+        assertEquals("你好世界", VoiceAsr.parseTeleAiText(raw))
+    }
+
+    @Test
+    fun `teleai response reports business error code`() {
+        val result = VoiceAsr.parseTeleAiResult("{\"code\":10608,\"message\":\"Audio too long\"}")
+
+        assertNull(result.text)
+        assertTrue((result.error ?: "").contains("10608"))
+    }
+
+    @Test
     fun `breeze header authentication has no bearer prefix`() {
         val profile = VoiceProviderProfile.breeze().copy(apiKey = "brz_test")
         val builder = okhttp3.Request.Builder().url("https://api.breeze.blue/v1/models")

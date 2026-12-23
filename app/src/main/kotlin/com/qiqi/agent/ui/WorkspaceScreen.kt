@@ -134,6 +134,7 @@ fun WorkspaceScreen(
             }
         } else {
             LazyColumn(
+                state = screenListScroll("workspace:$currentPath"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

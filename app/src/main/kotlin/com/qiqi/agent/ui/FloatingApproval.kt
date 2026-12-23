@@ -210,7 +210,7 @@ internal fun ApprovalBody(request: PendingApproval) {
                 Column(
                     modifier = Modifier
                         .heightIn(max = 150.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(screenScroll("FloatingApproval.kt:0"))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -238,21 +238,36 @@ internal fun ApprovalBody(request: PendingApproval) {
 internal fun ApprovalActions(request: PendingApproval, onDecision: (ApprovalDecision) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.End,
     ) {
-        TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) { Text("拒绝", fontSize = 13.sp) }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.weight(1f),
+        ) {
+            TextButton(onClick = { onDecision(ApprovalDecision.DENY) }) {
+                Text("拒绝", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
         if (request.memorizable) {
-            TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_SESSION) }) {
-                Text("本会话允许", fontSize = 12.sp)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.weight(1.25f),
+            ) {
+                TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_SESSION) }) {
+                    Text("本会话允许", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
             }
         }
         Surface(
-            color = MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(50),
+            modifier = Modifier.weight(1f),
         ) {
             TextButton(onClick = { onDecision(ApprovalDecision.ALLOW_ONCE) }) {
-                Text("允许一次", color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp)
+                Text("允许一次", color = MaterialTheme.colorScheme.surface, fontSize = 13.sp)
             }
         }
     }

@@ -407,7 +407,7 @@ private fun SkillList(
             Column(
                 modifier = Modifier
                     .heightIn(max = 264.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(screenScroll("ComposerMenu.kt:0"))
                     .padding(vertical = 6.dp),
             ) {
                 skills.forEach { skill ->
@@ -474,7 +474,7 @@ private fun AppList(
             Column(
                 modifier = Modifier
                     .heightIn(max = 264.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(screenScroll("ComposerMenu.kt:1"))
                     .padding(vertical = 6.dp),
             ) {
                 apps.forEach { app ->

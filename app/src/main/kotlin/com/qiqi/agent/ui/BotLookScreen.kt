@@ -199,7 +199,7 @@ fun BotLookScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("BotLookScreen.kt:0"))
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -352,7 +352,7 @@ fun BotLookScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(screenScroll("BotLookScreen.kt:1")),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     LOOK_STYLES.forEach { option ->

@@ -103,7 +103,7 @@ fun VoiceScreen(
         }
 
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxSize().verticalScroll(screenScroll("VoiceScreen.kt:0"))
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -127,7 +127,7 @@ fun VoiceScreen(
             Card {
                 SectionTitle("朗读引擎", "先选来源，再配置具体服务")
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.horizontalScroll(screenScroll("VoiceScreen.kt:1")),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ChoiceChip("系统语音", settings.engine == VoiceEngine.SYSTEM) {
@@ -146,7 +146,7 @@ fun VoiceScreen(
                 Card {
                     SectionTitle("第三方服务", "可以同时保存多家，当前只使用高亮的这一家")
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.horizontalScroll(screenScroll("VoiceScreen.kt:2")),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         settings.voiceProviders.forEach { item ->
@@ -424,7 +424,7 @@ private fun CatalogField(
             if (filtered.isEmpty()) {
                 Text("没有匹配项；仍可在上方手动填写 ID。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.horizontalScroll(screenScroll("VoiceScreen.kt:3")), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 filtered.take(24).forEach { (id, label) ->
                     Surface(
                         color = if (id == value) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.background,

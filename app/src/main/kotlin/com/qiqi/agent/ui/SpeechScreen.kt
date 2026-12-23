@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qiqi.agent.voice.SpeechApiProtocol
 import com.qiqi.agent.voice.SpeechEngine
 import com.qiqi.agent.voice.SpeechProviderProfile
 import com.qiqi.agent.voice.VoiceSettings
@@ -47,6 +48,9 @@ fun SpeechScreen(
     onChange: ((VoiceSettings) -> VoiceSettings) -> Unit,
     onProviderField: (String, (SpeechProviderProfile) -> SpeechProviderProfile) -> Unit,
     onAddProvider: () -> Unit,
+    onAddTeleAiShortProvider: () -> Unit,
+    onAddTeleAiXingProvider: () -> Unit,
+    onAddXingPreviewProvider: () -> Unit,
     onRemoveProvider: (String) -> Unit,
     onRefreshModels: () -> Unit,
     onBack: () -> Unit,
@@ -77,7 +81,7 @@ fun SpeechScreen(
         }
 
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxSize().verticalScroll(screenScroll("SpeechScreen.kt:0"))
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -101,7 +105,7 @@ fun SpeechScreen(
             SpeechCard {
                 SpeechSectionTitle("识别方式", "系统识别不产生费用，第三方识别按服务计费")
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.horizontalScroll(screenScroll("SpeechScreen.kt:1")),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SpeechChoice("系统识别（默认）", settings.asrEngine == SpeechEngine.SYSTEM) {
@@ -117,7 +121,7 @@ fun SpeechScreen(
                 SpeechCard {
                     SpeechSectionTitle("第三方转写服务", "可以同时保存多家，当前只使用高亮的这一家")
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.horizontalScroll(screenScroll("SpeechScreen.kt:2")),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         settings.speechProviders.forEach { item ->
@@ -125,14 +129,17 @@ fun SpeechScreen(
                                 onChange { it.copy(activeSpeechProviderId = item.id) }
                             }
                         }
-                        SpeechChoice("＋ 添加服务", false, onAddProvider)
+                        SpeechChoice("＋ OpenAI 兼容", false, onAddProvider)
+                        SpeechChoice("＋ 天翼短语音", false, onAddTeleAiShortProvider)
+                        SpeechChoice("＋ Xing 实时", false, onAddTeleAiXingProvider)
+                        SpeechChoice("＋ Xing Preview", false, onAddXingPreviewProvider)
                     }
                     Spacer(Modifier.height(14.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(provider.name.ifBlank { "未命名服务" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text("独立保存地址、Key、模型和语言", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${provider.protocol.label} · 独立保存地址、Key、模型和语言", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (settings.speechProviders.size > 1) {
                             SpeechSmallAction("删除") { onRemoveProvider(provider.id) }
@@ -141,29 +148,38 @@ fun SpeechScreen(
                     Spacer(Modifier.height(12.dp))
 
                     SpeechLabel("服务名称")
-                    SpeechField(provider.name, { onProviderField(providerId) { p -> p.copy(name = it) } }, "例如：硅基流动", resetKey = provider.id)
+                    SpeechField(provider.name, { onProviderField(providerId) { p -> p.copy(name = it) } }, "例如：硅基流动", resetKey = "${provider.id}:${provider.protocol.id}")
+                    Spacer(Modifier.height(10.dp))
+                    SpeechLabel("识别协议")
+                    Row(modifier = Modifier.horizontalScroll(screenScroll("SpeechScreen.kt:4")), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SpeechApiProtocol.entries.forEach { protocol ->
+                            SpeechChoice(protocol.label, provider.protocol == protocol) {
+                                onProviderField(providerId) { p -> p.withProtocol(protocol) }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     SpeechLabel("识别服务地址")
-                    SpeechField(provider.baseUrl, { onProviderField(providerId) { p -> p.copy(baseUrl = it) } }, "https://api.openai.com/v1", resetKey = provider.id)
+                    SpeechField(provider.baseUrl, { onProviderField(providerId) { p -> p.copy(baseUrl = it) } }, "https://api-maas.teleai.com.cn", resetKey = "${provider.id}:${provider.protocol.id}")
                     Spacer(Modifier.height(10.dp))
                     SpeechLabel("识别 API Key")
-                    SpeechField(provider.apiKey, { onProviderField(providerId) { p -> p.copy(apiKey = it) } }, "sk-…", secret = true, resetKey = provider.id)
+                    SpeechField(provider.apiKey, { onProviderField(providerId) { p -> p.copy(apiKey = it) } }, "sk-…", secret = true, resetKey = "${provider.id}:${provider.protocol.id}")
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(modifier = Modifier.weight(1f)) {
                             SpeechLabel("Key 请求头")
-                            SpeechField(provider.apiKeyHeader, { onProviderField(providerId) { p -> p.copy(apiKeyHeader = it) } }, "Authorization", resetKey = provider.id)
+                            SpeechField(provider.apiKeyHeader, { onProviderField(providerId) { p -> p.copy(apiKeyHeader = it) } }, "Authorization", resetKey = "${provider.id}:${provider.protocol.id}")
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             SpeechLabel("Key 前缀")
-                            SpeechField(provider.apiKeyPrefix, { onProviderField(providerId) { p -> p.copy(apiKeyPrefix = it) } }, "Bearer ", resetKey = provider.id)
+                            SpeechField(provider.apiKeyPrefix, { onProviderField(providerId) { p -> p.copy(apiKeyPrefix = it) } }, "Bearer ", resetKey = "${provider.id}:${provider.protocol.id}")
                         }
                     }
                     Spacer(Modifier.height(14.dp))
 
                     SpeechLabel("识别模型")
                     SpeechCatalogField(
-                        providerId = provider.id,
+                        providerId = "${provider.id}:${provider.protocol.id}",
                         value = provider.model,
                         placeholder = "输入模型 ID 或从目录选择",
                         options = provider.models.map { it.id to it.label },
@@ -173,7 +189,7 @@ fun SpeechScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     SpeechLabel("识别语言（ISO 639-1，可留空）")
-                    SpeechField(provider.language, { onProviderField(providerId) { p -> p.copy(language = it) } }, "zh", resetKey = provider.id)
+                    SpeechField(provider.language, { onProviderField(providerId) { p -> p.copy(language = it) } }, "zh", resetKey = "${provider.id}:${provider.protocol.id}")
 
                     Spacer(Modifier.height(14.dp))
                     Surface(
@@ -185,17 +201,21 @@ fun SpeechScreen(
                             Text("目录与接口", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "模型默认从 /models 拉取。录音以 m4a 上传到 /audio/transcriptions（multipart 的 file + model），兼容 OpenAI Whisper 及同协议服务。录音时点「说完了」提交。",
+                                when (provider.protocol) {
+                                    SpeechApiProtocol.OPENAI -> "OpenAI 兼容：WAV 录音上传到 /audio/transcriptions（multipart 的 file + model）。Xing Preview 预设可在硅基流动调用。"
+                                    SpeechApiProtocol.TELEAI_SHORT -> "天翼短语音：16 kHz 单声道 PCM Base64，POST /aipaas/voice/v1/asr/short；60 秒以内。"
+                                    SpeechApiProtocol.TELEAI_XING_STREAM -> "天翼 Xing 实时：WebSocket 按 200 ms PCM 分片发送，结束后合并识别文本。"
+                                },
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(10.dp))
                             SpeechLabel("模型目录路径")
-                            SpeechField(provider.modelsPath, { onProviderField(providerId) { p -> p.copy(modelsPath = it) } }, "/models", resetKey = provider.id)
+                            SpeechField(provider.modelsPath, { onProviderField(providerId) { p -> p.copy(modelsPath = it) } }, "/models", resetKey = "${provider.id}:${provider.protocol.id}")
                             Spacer(Modifier.height(8.dp))
-                            SpeechLabel("转写接口路径")
-                            SpeechField(provider.transcribePath, { onProviderField(providerId) { p -> p.copy(transcribePath = it) } }, "/audio/transcriptions", resetKey = provider.id)
+                            SpeechLabel(if (provider.protocol == SpeechApiProtocol.TELEAI_XING_STREAM) "WebSocket 接口路径" else "转写接口路径")
+                            SpeechField(provider.transcribePath, { onProviderField(providerId) { p -> p.copy(transcribePath = it) } }, "/audio/transcriptions", resetKey = "${provider.id}:${provider.protocol.id}")
                         }
                     }
                     catalogMessage?.let {
@@ -296,7 +316,7 @@ private fun SpeechCatalogField(
             if (filtered.isEmpty()) {
                 Text("没有匹配项；仍可在上方手动填写 ID。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.horizontalScroll(screenScroll("SpeechScreen.kt:3")), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 filtered.take(24).forEach { (id, label) ->
                     Surface(
                         color = if (id == value) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.background,

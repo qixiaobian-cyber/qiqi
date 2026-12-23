@@ -80,7 +80,7 @@ fun ChatBackgroundScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("ChatBackgroundScreen.kt:0"))
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

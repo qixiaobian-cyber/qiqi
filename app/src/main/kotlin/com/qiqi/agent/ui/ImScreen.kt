@@ -65,7 +65,7 @@ fun ImScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("ImScreen.kt:0"))
                 .padding(horizontal = 14.dp, vertical = 4.dp),
         ) {
             Surface(

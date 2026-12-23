@@ -201,6 +201,7 @@ private fun TaskList(
             )
         } else {
             LazyColumn(
+                state = screenListScroll("tasks"),
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -326,7 +327,7 @@ private fun TaskEditor(
     var targetSessionId by remember(draftId) {
         mutableStateOf(if (restored != null) restored.sessionId else initial?.sessionId)
     }
-    val scrollState = rememberScrollState(restored?.scroll ?: 0)
+    val scrollState = screenScroll("TaskScreen.kt:0", restored?.scroll ?: 0)
     fun syncDraft() = onDraft(
         TaskEditorDraft(
             draftId, name, prompt, enabled, trigger, event, zone, hour, minute,
@@ -677,6 +678,7 @@ private fun TaskActivity(task: ScheduledTask, onBack: () -> Unit) {
             }
         } else {
             LazyColumn(
+                state = screenListScroll("task-runs:${task.id}"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

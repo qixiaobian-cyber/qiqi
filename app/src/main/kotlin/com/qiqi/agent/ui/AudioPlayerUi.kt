@@ -331,7 +331,7 @@ private fun LyricsView(
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("AudioPlayerUi.kt:0"))
                 .padding(horizontal = 28.dp, vertical = 12.dp),
         ) {
             Text(

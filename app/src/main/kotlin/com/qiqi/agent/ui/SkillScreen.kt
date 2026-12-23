@@ -133,7 +133,7 @@ fun SkillScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(screenScroll("SkillScreen.kt:0"))
                     .padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -198,6 +198,7 @@ fun SkillScreen(
             )
         } else {
             LazyColumn(
+                state = screenListScroll("skills"),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -368,7 +369,7 @@ fun SkillDetailScreen(skill: Skill, onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(screenScroll("SkillScreen.kt:1"))
                 .padding(horizontal = 14.dp),
         ) {
             Surface(

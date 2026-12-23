@@ -164,8 +164,8 @@ private fun ProviderEditScreenContent(
         snapshotFlow { modelListState.firstVisibleItemIndex to modelListState.firstVisibleItemScrollOffset }
             .collect { (index, offset) -> onModelListPosition(index, offset) }
     }
-    val configScroll = rememberScrollState()
-    val advancedScroll = rememberScrollState()
+    val configScroll = screenScroll("ProviderEditScreen.kt:0")
+    val advancedScroll = screenScroll("ProviderEditScreen.kt:1")
     val requestBack: () -> Unit = { if (hasChanges) confirmExit = true else onBack() }
     BackHandler(enabled = active, onBack = requestBack)
 
@@ -1189,9 +1189,9 @@ private fun ModelEditScreenContent(
 ) {
     val currentTab = ModelTab.entries.getOrElse(modelTab) { ModelTab.BASIC }
     var confirmExit by remember { mutableStateOf(false) }
-    val basicScroll = rememberScrollState()
-    val advancedScroll = rememberScrollState()
-    val toolsScroll = rememberScrollState()
+    val basicScroll = screenScroll("ProviderEditScreen.kt:2")
+    val advancedScroll = screenScroll("ProviderEditScreen.kt:3")
+    val toolsScroll = screenScroll("ProviderEditScreen.kt:4")
     val scrollState = when (currentTab) {
         ModelTab.BASIC -> basicScroll
         ModelTab.ADVANCED -> advancedScroll

@@ -92,6 +92,7 @@ fun BotsScreen(
         }
 
         LazyColumn(
+            state = screenListScroll("bots:${query.trim()}"),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
         ) {

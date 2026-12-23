@@ -94,6 +94,7 @@ import com.qiqi.agent.ui.theme.AppearanceHolder
 import com.qiqi.agent.voice.EdgeSpeaker
 import com.qiqi.agent.voice.SpeakTool
 import com.qiqi.agent.voice.Speaker
+import com.qiqi.agent.voice.SpeechApiProtocol
 import com.qiqi.agent.voice.SpeechEngine
 import com.qiqi.agent.voice.SpeechProviderProfile
 import com.qiqi.agent.voice.VoiceAsr
@@ -1366,6 +1367,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (it.current == screen) it else it.copy(stack = it.stack + screen)
     }
 
+    /**
+     * 一次状态更新里同时清掉页面的数据并退栈。
+     *
+     * 分成「清数据」和「back()」两步时，中间那帧页面的空数据分支会自己再退一次，
+     * 表现为返回直接跳两层（文件阅读器→聊天、Bot 基础设置→Bot 列表）。
+     */
+    private fun popScreen(change: (ChatUiState) -> ChatUiState) {
+        _state.update { state ->
+            val popped = if (state.stack.size <= 1) state.stack else state.stack.dropLast(1)
+            change(state).copy(stack = popped)
+        }
+    }
+
     /** 返回上一页。栈底是会话列表，不可再退。 */
     fun back() {
         // 系统返回键也走这里：离开扫码页必须把长轮询一起停掉
@@ -2064,15 +2078,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (index < 0) return
         val message = messages[index]
 
-        // 历史按消息类型删：从尾部把非 User 的都去掉，再核对这条的文本
-        while (history.isNotEmpty() && history.last() !is Message.User) history.removeAt(history.lastIndex)
-        val targetUser = history.lastOrNull() as? Message.User
-        if (history.isNotEmpty()) history.removeAt(history.lastIndex)
+        // 按用户消息在可见列表中的序号定位核心历史，不能总删历史末尾：重发较早一条时，
+        // 后面那几轮也必须一并截断。
+        val userOrdinal = messages.take(index + 1).count { it.role == UiMessage.Role.USER } - 1
+        val historyIndex = history.withIndex()
+            .filter { it.value is Message.User }
+            .getOrNull(userOrdinal)
+            ?.index
+        if (historyIndex != null) {
+            while (history.size > historyIndex) history.removeAt(history.lastIndex)
+        }
 
+        // 重发从被点的那条开始重来：那条及其之后的消息一并清掉，再放回一条新的用户消息。
+        // 原来保留旧的那条会在列表里堆成一串相同的用户消息。
         val images = message.images
+        val resent = message.copy(id = UUID.randomUUID().toString(), at = System.currentTimeMillis())
         _state.update {
             it.copy(
-                messages = messages.take(index + 1),
+                messages = messages.take(index) + resent,
                 contextSummary = if (index < it.summaryUpTo) null else it.contextSummary,
                 summaryUpTo = if (index < it.summaryUpTo) 0 else it.summaryUpTo,
                 summaryWatermarkVersion = if (index < it.summaryUpTo) 0 else it.summaryWatermarkVersion,
@@ -2082,18 +2105,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 isRunning = true,
             )
         }
-        val replayUser = targetUser?.let { previous ->
-            val modelParts = buildList {
-                ConversationReferences.context(message.conversationRefs)?.let { add(ContentPart.Text(it)) }
-                message.quote?.takeUnless { it.startsWith("对话「") }?.let {
-                    add(ContentPart.Text("（引用$it）"))
-                }
-                (message.inputText ?: message.text).takeIf { it.isNotBlank() }?.let { add(ContentPart.Text(it)) }
-                images.forEach { add(ContentPart.Image(it)) }
+        val modelParts = buildList {
+            ConversationReferences.context(message.conversationRefs)?.let { add(ContentPart.Text(it)) }
+            message.quote?.takeUnless { it.startsWith("对话「") }?.let {
+                add(ContentPart.Text("（引用$it）"))
             }
-            Message.User(modelParts)
+            (message.inputText ?: message.text).takeIf { it.isNotBlank() }?.let { add(ContentPart.Text(it)) }
+            images.forEach { add(ContentPart.Image(it)) }
         }
-        if (replayUser != null) history += replayUser
+        history += Message.User(modelParts)
         // 界面上的这条已经在列表里了，直接跑下一轮；输入框保持原样，不重填正文
         val group = _state.value.activeGroup
         if (group != null) {
@@ -2120,8 +2140,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (index < 0) return
         val message = messages[index]
 
-        while (history.isNotEmpty() && history.last() !is Message.User) history.removeAt(history.lastIndex)
-        if (history.isNotEmpty()) history.removeAt(history.lastIndex)
+        // 与重发同一套定位：按用户消息序号截到那一条之前，后面的轮次一并丢掉
+        val userOrdinal = messages.take(index + 1).count { it.role == UiMessage.Role.USER } - 1
+        val historyIndex = history.withIndex()
+            .filter { it.value is Message.User }
+            .getOrNull(userOrdinal)
+            ?.index
+        if (historyIndex != null) {
+            while (history.size > historyIndex) history.removeAt(history.lastIndex)
+        }
 
         _state.update {
             it.copy(
@@ -2994,8 +3021,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeFileViewer() {
-        _state.update { it.copy(fileViewer = null) }
-        back()
+        popScreen { it.copy(fileViewer = null) }
     }
 
     /** 保存编辑后的文本。写完立刻刷新阅读器，避免界面还显示旧的。 */
@@ -4034,8 +4060,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { voiceStore.save(snapshot) }
     }
 
-    fun addSpeechProvider() = mutateVoice { settings ->
-        val profile = SpeechProviderProfile.custom(settings.speechProviders.size + 1)
+    fun addSpeechProvider() = addSpeechProfile { settings ->
+        SpeechProviderProfile.custom(settings.speechProviders.size + 1)
+    }
+
+    fun addTeleAiShortSpeechProvider() = addSpeechProfile { SpeechProviderProfile.teleai() }
+
+    fun addTeleAiXingSpeechProvider() = addSpeechProfile { SpeechProviderProfile.teleaiXingStreaming() }
+
+    fun addXingAudioPreviewProvider() = addSpeechProfile { SpeechProviderProfile.xingAudioPreview() }
+
+    private fun addSpeechProfile(create: (VoiceSettings) -> SpeechProviderProfile) = mutateVoice { settings ->
+        val profile = create(settings)
         settings.copy(
             asrEngine = SpeechEngine.OPENAI,
             speechProviders = settings.speechProviders + profile,
@@ -4061,6 +4097,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshSpeechModels() {
         val profile = _state.value.voice.activeSpeechProvider
+        if (profile.protocol != SpeechApiProtocol.OPENAI || profile.modelsPath.isBlank()) {
+            _state.update {
+                it.copy(
+                    voiceCatalogBusy = null,
+                    voiceCatalogMessage = if (profile.models.isNotEmpty()) "已载入该协议的预设模型；服务端没有通用 /models 目录。"
+                    else "该协议没有通用 /models 目录，请使用预设或手动填写模型 ID。",
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(voiceCatalogBusy = "speech-models", voiceCatalogMessage = null) }
             val result = voiceCatalogClient.fetchSpeechModels(profile)
@@ -5323,8 +5369,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (draft != null && _state.value.bots.none { it.id == draft.id }) {
             com.qiqi.agent.data.BotAvatars.delete(getApplication(), draft.id)
         }
-        _state.update { it.copy(botDraft = null, botAvatarError = null) }
-        back()
+        popScreen { it.copy(botDraft = null, botAvatarError = null) }
     }
 
     /** 请求选头像图。由 Activity 监听到标志后拉起系统选择器。 */
@@ -5431,10 +5476,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var file = botStore.upsert(bot)
         // 第一个 Bot 建好就直接用它，省一次点击
         if (file.activeId == null) file = botStore.activate(bot.id)
-        _state.update { it.copy(bots = file.bots, activeBotId = file.activeId, botDraft = null) }
+        popScreen { it.copy(bots = file.bots, activeBotId = file.activeId, botDraft = null) }
         // 新 Bot 还没有会话：顺手把主对话建好，不然头像它就是一个空列表
         viewModelScope.launch { ensureMainSessions() }
-        back()
     }
 
     fun deleteBot(id: String) {
@@ -5448,15 +5492,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (id in group.memberIds) group.copy(memberIds = group.memberIds - id) else group
         }
         groupStore.save(updatedGroups)
-        _state.update {
-            it.copy(
+        // 这个 Bot 的详情/设置/形象等页面都指向已删的对象，会逐层自动退栈；
+        // 一次更新里把它们全部摘掉，落在最近的有效页面（通常是 Bots 列表）。
+        _state.update { s ->
+            val kept = s.stack.filterNot { screen ->
+                when (screen) {
+                    is Screen.BotSettings -> screen.botId == id
+                    is Screen.BotProfile -> screen.botId == id
+                    is Screen.BotLook -> screen.botId == id
+                    is Screen.BotMainSession -> screen.botId == id
+                    is Screen.BotEvolve -> screen.botId == id
+                    is Screen.BotMemory -> screen.botId == id
+                    is Screen.BotSoul -> screen.botId == id
+                    is Screen.BotVoice -> screen.botId == id
+                    is Screen.BotTools -> screen.botId == id
+                    is Screen.BotMcp -> screen.botId == id
+                    is Screen.BotSkills -> screen.botId == id
+                    is Screen.BotLife -> screen.botId == id
+                    is Screen.BotEditor -> screen.botId == id
+                    else -> false
+                }
+            }
+            val stack = if (kept.isEmpty()) listOf<Screen>(Screen.Bots) else kept
+            s.copy(
                 bots = file.bots,
                 activeBotId = file.activeId,
                 botDraft = null,
                 groups = updatedGroups,
+                stack = stack,
             )
         }
-        back()
         // 删掉的正是当前 Bot：退回默认人格的会话列表
         if (wasActive) viewModelScope.launch { openBotSession(file.activeId) }
     }
@@ -6460,11 +6525,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 打开编辑面板：传 null 表示新增。 */
     fun startEditProvider(id: String? = null) {
-        // 内置七站不允许改：地址与令牌由登录接口下发，改了下次登录也会被覆盖
-        if (com.qiqi.agent.data.QizhanProvider.isBuiltin(id)) {
-            _state.update { it.copy(toast = "七站是内置供应商，登录账号后自动配置") }
-            return
-        }
         providerFetchJob?.cancel()
         providerTestJob?.cancel()
         modelDetectJob?.cancel()
@@ -7260,6 +7320,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(contextUsage = usage) }
 
+        runSpeakerId = speakerId
         _state.update {
             it.copy(
                 messages = it.messages + UiMessage(
@@ -7295,15 +7356,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         val step = event.call.step.ifBlank { event.call.name }
                         FluidCloudNotifier.showStage(getApplication(), step)
                         _state.update {
-                            it.copy(
-                                messages = it.messages + UiMessage(
-                                    role = UiMessage.Role.TOOL,
-                                    text = step,
-                                    toolName = event.call.name,
-                                    toolArguments = event.call.arguments,
-                                    step = event.call.step,
-                                )
+                            val messages = it.messages.toMutableList()
+                            // 还没说任何话的占位助手消息让位给工具行，避免中间夹一个「…」
+                            val last = messages.lastOrNull()
+                            if (last != null && last.role == UiMessage.Role.ASSISTANT &&
+                                last.text.isBlank() && last.reasoning.isBlank()
+                            ) {
+                                messages.removeAt(messages.lastIndex)
+                            }
+                            messages += UiMessage(
+                                role = UiMessage.Role.TOOL,
+                                text = step,
+                                toolName = event.call.name,
+                                toolArguments = event.call.arguments,
+                                step = event.call.step,
                             )
+                            it.copy(messages = messages)
                         }
                     }
 
@@ -7542,16 +7610,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** 当前这条助手消息开始思考的时刻；第一段正文到达时结算。 */
     private var reasoningStartedAt: Long = 0L
 
+    /** 当前轮的说话人（群聊里多段消息各有作者），每轮开始时设置。 */
+    @Volatile
+    private var runSpeakerId: String? = null
+
+    /**
+     * 只写最后一条助手消息。
+     *
+     * 边做边说：上一条是工具行说明已经进了下一步，再来的思考/正文另起一条消息，
+     * 时间线才是「说一句 → 做一步 → 再说一句」；全塞进最早那条会让正文掉到工具下面。
+     */
     private fun appendReasoning(delta: String) {
         _state.update { state ->
             val messages = state.messages.toMutableList()
-            val lastIndex = messages.indexOfLast { it.role == UiMessage.Role.ASSISTANT }
-            if (lastIndex >= 0) {
-                if (messages[lastIndex].reasoning.isEmpty()) reasoningStartedAt = System.currentTimeMillis()
-                messages[lastIndex] = messages[lastIndex].copy(
-                    reasoning = messages[lastIndex].reasoning + delta,
+            if (messages.lastOrNull()?.role != UiMessage.Role.ASSISTANT) {
+                reasoningStartedAt = System.currentTimeMillis()
+                messages += UiMessage(
+                    role = UiMessage.Role.ASSISTANT,
+                    reasoning = delta,
+                    author = runSpeakerId,
                 )
+                return@update state.copy(messages = messages)
             }
+            val lastIndex = messages.lastIndex
+            if (messages[lastIndex].reasoning.isEmpty()) reasoningStartedAt = System.currentTimeMillis()
+            messages[lastIndex] = messages[lastIndex].copy(
+                reasoning = messages[lastIndex].reasoning + delta,
+            )
             state.copy(messages = messages)
         }
     }
@@ -7559,20 +7644,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun appendAssistantText(delta: String) {
         _state.update { state ->
             val messages = state.messages.toMutableList()
-            val lastIndex = messages.indexOfLast { it.role == UiMessage.Role.ASSISTANT }
-            if (lastIndex >= 0) {
+            if (messages.lastOrNull()?.role != UiMessage.Role.ASSISTANT) {
                 val started = reasoningStartedAt
-                val spent = if (started > 0 && messages[lastIndex].text.isEmpty()) {
+                val spent = if (started > 0) {
                     reasoningStartedAt = 0L
                     System.currentTimeMillis() - started
-                } else {
-                    messages[lastIndex].reasoningMs
-                }
-                messages[lastIndex] = messages[lastIndex].copy(
-                    text = messages[lastIndex].text + delta,
+                } else 0L
+                messages += UiMessage(
+                    role = UiMessage.Role.ASSISTANT,
+                    text = delta,
                     reasoningMs = spent,
+                    author = runSpeakerId,
                 )
+                return@update state.copy(messages = messages)
             }
+            val lastIndex = messages.lastIndex
+            val started = reasoningStartedAt
+            val spent = if (started > 0 && messages[lastIndex].text.isEmpty()) {
+                reasoningStartedAt = 0L
+                System.currentTimeMillis() - started
+            } else {
+                messages[lastIndex].reasoningMs
+            }
+            messages[lastIndex] = messages[lastIndex].copy(
+                text = messages[lastIndex].text + delta,
+                reasoningMs = spent,
+            )
             state.copy(messages = messages)
         }
     }

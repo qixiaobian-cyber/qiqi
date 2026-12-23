@@ -110,7 +110,7 @@ fun FileViewerScreen(
             }
         }
     }
-    val scrollState = rememberScrollState()
+    val scrollState = screenScroll("FileViewerScreen.kt:0")
     LaunchedEffect(matches, scrollTo) {
         if (matches.isEmpty()) return@LaunchedEffect
         val target = matches[scrollTo % matches.size]

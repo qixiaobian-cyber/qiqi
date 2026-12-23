@@ -728,7 +728,7 @@ fun BotSoulDialog(
         onDismissRequest = onDismiss,
         title = { Text("编辑 Soul", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.verticalScroll(screenScroll("BotSettingsScreen.kt:0"))) {
                 Label("概括")
                 Field(summary, { summary = it }, "一句话概括这个 Bot 的性格")
                 Spacer(Modifier.height(10.dp))
@@ -786,7 +786,7 @@ private fun BotPage(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(screenScroll("BotSettingsScreen.kt:1"))
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
