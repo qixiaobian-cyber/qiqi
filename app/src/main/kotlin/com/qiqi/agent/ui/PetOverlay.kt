@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
@@ -144,7 +145,10 @@ class PetOverlay(
                     }
                     val isExpanded = expanded.value
                     if (!isExpanded) {
-                        PetBall(bot = bot)
+                        PetBall(
+                            bot = bot,
+                            onTouch = ::handleBallTouch,
+                        )
                     } else {
                         PetPanel(
                             bot = bot,
@@ -171,10 +175,6 @@ class PetOverlay(
             } else {
                 false
             }
-        }
-        // 收起时由原生触摸事件拖动：rawX/rawY 不随悬浮窗移动而变化。
-        compose.setOnTouchListener { _, event ->
-            if (expanded.value) false else handleBallTouch(event)
         }
         view = compose
 
@@ -498,9 +498,14 @@ private fun PetFace(bot: Bot, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun PetBall(bot: Bot) {
+private fun PetBall(
+    bot: Bot,
+    onTouch: (MotionEvent) -> Boolean,
+) {
     Box(
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier
+            .size(48.dp)
+            .pointerInteropFilter(onTouchEvent = onTouch),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
