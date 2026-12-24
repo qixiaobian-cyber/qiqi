@@ -129,6 +129,14 @@ class ProotCommandTest {
     }
 
     @Test
+    fun `存在工作区时挂载到 workspace`() {
+        val layout = layout()
+        val workspace = File(layout.base.parentFile, "workspace").apply { mkdirs() }
+        val args = ProotCommand.build(layout, "true")
+        assertTrue(args.contains("${workspace.absolutePath}:/workspace"))
+    }
+
+    @Test
     fun `命令以 sh -c 执行`() {
         val args = ProotCommand.build(layout(), "echo hi")
         val idx = args.indexOf("/bin/sh")

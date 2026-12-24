@@ -164,6 +164,11 @@ object ProotCommand {
         }
         // 把宿主的工作目录挂进沙箱，用户文件才能在两边看到
         args += listOf("-b", "${layout.home.absolutePath}:/root")
+        // 应用工作区挂到 /workspace：沙箱脚本可直接产出到 /workspace/attachments
+        val workspace = File(layout.base.parentFile, "workspace")
+        if (workspace.isDirectory) {
+            args += listOf("-b", "${workspace.absolutePath}:/workspace")
+        }
         args += listOf(program, "-c", command)
         return args
     }

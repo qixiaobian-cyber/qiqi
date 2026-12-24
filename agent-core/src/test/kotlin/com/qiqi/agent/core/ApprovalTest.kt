@@ -107,6 +107,20 @@ class StaticCallAssessorTest {
         val a = assess("send", "{}", ToolRisk.IRREVERSIBLE)
         assertFalse(a.memorizable)
     }
+
+    @Test
+    fun `安全沙箱命令可整个工具记忆一次`() = runTest {
+        val a = assess("sandbox_run", "{\"command\":\"python3 /root/music.py search \\\"歌\\\"\"}")
+        assertEquals("sandbox_run", a.sessionKey)
+        assertTrue(a.memorizable)
+    }
+
+    @Test
+    fun `危险沙箱命令不可记忆`() = runTest {
+        val a = assess("sandbox_run", "{\"command\":\"rm -rf /data\"}")
+        assertFalse(a.memorizable)
+        assertTrue(a.reason != null)
+    }
 }
 
 /** 脚本化审批：每次询问按顺序返回预设决定。 */
@@ -165,6 +179,22 @@ class SessionApprovalGateGrantTest {
         // 同一条危险命令再来一次，仍然要问
         gate.request(dangerous, ToolRisk.SENSITIVE_WRITE, StaticCallAssessor.assess(dangerous, ToolRisk.SENSITIVE_WRITE))
         assertEquals(2, inner.asks)
+    }
+
+    @Test
+    fun `传入的允许集合可跨多轮共享`() = runTest {
+        val inner = ScriptedGate(listOf(ApprovalDecision.ALLOW_SESSION))
+        val shared = mutableSetOf<String>()
+        val call = ToolCall("1", "shell", "{\"command\":\"git status\"}")
+
+        SessionApprovalGate(inner, shared).request(
+            call, ToolRisk.SENSITIVE_WRITE, StaticCallAssessor.assess(call, ToolRisk.SENSITIVE_WRITE),
+        )
+        SessionApprovalGate(inner, shared).request(
+            call, ToolRisk.SENSITIVE_WRITE, StaticCallAssessor.assess(call, ToolRisk.SENSITIVE_WRITE),
+        )
+
+        assertEquals(1, inner.asks)
     }
 }
 

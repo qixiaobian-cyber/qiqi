@@ -59,6 +59,7 @@ interface CallAssessor {
 object StaticCallAssessor : CallAssessor {
     override suspend fun assess(call: ToolCall, staticRisk: ToolRisk): CallAssessment = when (call.name) {
         "shell" -> shellAssessment(call, staticRisk)
+        "sandbox_run" -> sandboxAssessment(call, staticRisk)
         else -> CallAssessment(
             risk = staticRisk,
             sessionKey = call.name,
@@ -76,6 +77,21 @@ object StaticCallAssessor : CallAssessor {
             sessionKey = if (program != null) "shell:$program" else "shell",
             memorizable = staticRisk != ToolRisk.IRREVERSIBLE && !dangerous,
             reason = if (dangerous) "命令包含危险模式（递归删除/提权/管道执行脚本等）" else null,
+        )
+    }
+
+    /**
+     * 沙箱命令按会话记忆整个 sandbox_run：首次允许后安全命令不再逐条弹窗；
+     * 命中危险模式（rm -rf、管道执行脚本等）仍然每次单独确认。
+     */
+    private fun sandboxAssessment(call: ToolCall, staticRisk: ToolRisk): CallAssessment {
+        val command = parseCommand(call.arguments)
+        val dangerous = command != null && DangerousShell.isDangerous(command)
+        return CallAssessment(
+            risk = staticRisk,
+            sessionKey = "sandbox_run",
+            memorizable = staticRisk != ToolRisk.IRREVERSIBLE && !dangerous,
+            reason = if (dangerous) "沙箱命令包含危险模式（递归删除/管道执行脚本等）" else null,
         )
     }
 
@@ -172,8 +188,11 @@ val AlwaysAllow = object : ApprovalGate {
  * 不代表允许 `shell:curl`。[CallAssessment.memorizable] 为 false 的调用
  * （支付按钮、危险命令、被污染后的外发）永远不进记忆，每次都单独问。
  */
-class SessionApprovalGate(private val delegate: ApprovalGate) : ApprovalGate {
-    private val allowed = mutableSetOf<String>()
+class SessionApprovalGate(
+    private val delegate: ApprovalGate,
+    /** 传同一个集合可让同一会话的多次请求共享「本会话允许」。 */
+    private val allowed: MutableSet<String> = mutableSetOf(),
+) : ApprovalGate {
 
     override suspend fun request(
         call: ToolCall,

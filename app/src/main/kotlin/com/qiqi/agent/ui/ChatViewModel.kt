@@ -158,6 +158,8 @@ data class UiMessage(
     val at: Long = System.currentTimeMillis(),
     /** 工具调用的参数原文，用于展开时显示命令。 */
     val toolArguments: String = "",
+    /** 工具调用的 callId，重开会话后按它把名称、参数和结果重新对上。 */
+    val callId: String? = null,
     /** 模型对这一句话的说明（「打开携程」），状态行与折叠摘要优先显示它。 */
     val step: String = "",
     /** 群聊里这条助手消息是哪个 Bot 说的。 */
@@ -921,6 +923,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             groupStore = groupStore,
             generalStore = generalStore,
             sessionStore = sessionStore,
+            appearanceStore = appearanceStore,
+            searchStore = searchStore,
+            voiceStore = voiceStore,
+            skillStore = skillStore,
             currentBotId = { _state.value.activeBotId },
             onChanged = { applyAppSettingsToolChanges() },
         )
@@ -951,6 +957,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var contextUsageJob: Job? = null
     private var conversationVersion = 0L
     private var approvalChannel: Channel<ApprovalDecision>? = null
+    /** 「本会话允许」在当前对话的多次回复间共享；切会话后清空。 */
+    private val sessionAllowedTools = mutableSetOf<String>()
+    private var sessionAllowedOwner: String? = null
     private var handOverChannel: Channel<Boolean>? = null
 
     /** 当前运行的循环，用于暂停与插话。 */
@@ -1114,7 +1123,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val botFile = withContext(Dispatchers.IO) { botStore.load() }
         val groups = withContext(Dispatchers.IO) { groupStore.load() }
         val general = withContext(Dispatchers.IO) { generalStore.load() }
+        val appearance = withContext(Dispatchers.IO) { appearanceStore.load() }
+        val search = withContext(Dispatchers.IO) { searchStore.load() }
+        val voice = withContext(Dispatchers.IO) { voiceStore.load() }
+        val skills = withContext(Dispatchers.IO) { skillStore.list() }
         withContext(Dispatchers.Main.immediate) {
+            AppearanceHolder.update(appearance)
             _state.update {
                 it.copy(
                     providers = providers,
@@ -1122,6 +1136,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     activeBotId = botFile.activeId ?: it.activeBotId,
                     groups = groups,
                     general = general,
+                    appearance = appearance,
+                    search = search,
+                    voice = voice,
+                    skills = skills,
                 )
             }
             syncPetService()
@@ -5119,31 +5137,49 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 把一个存储会话的消息转成界面消息。启动恢复与会话切换共用。 */
     private fun toUiMessages(session: StoredSession): List<UiMessage> =
-        session.messages.filterNot { it.role == "system" }.map { stored ->
-            UiMessage(
-                role = when (stored.role) {
-                    "user" -> UiMessage.Role.USER
-                    "assistant" -> UiMessage.Role.ASSISTANT
-                    "tool" -> UiMessage.Role.TOOL
-                    else -> UiMessage.Role.SYSTEM
-                },
-                text = stored.displayText ?: stored.parts.joinToString("") { it.text.orEmpty() }
-                    .ifBlank { stored.toolResults.joinToString("\n") { r -> r.content } },
-                inputText = stored.inputText,
-                conversationRefs = stored.conversationRefs,
-                isError = stored.toolResults.any { it.isError },
-                taskName = stored.taskName,
-                tokens = stored.tokens,
-                // 旧数据没有时间，用会话更新时间兑一个，避免时间分隔全部堆到开头
-                at = stored.at.takeIf { it > 0 } ?: session.updatedAt,
-                toolArguments = stored.toolArguments
-                    .ifBlank { stored.toolCalls.firstOrNull()?.arguments.orEmpty() },
-                reasoning = stored.reasoning,
-                reasoningMs = stored.reasoningMs,
-                images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
-                attachments = stored.attachments.map { ChatAttachment(name = it.name, path = it.path) },
-                author = stored.author,
-                quote = stored.quote,
+        session.messages.filterNot { it.role == "system" }.flatMap { stored ->
+            if (stored.role == "tool") {
+                val views = stored.toolResults
+                    // speak 的音频标记已并入助手正文，不再作为工具行显示
+                    .filterNot { it.name == "speak" && it.content.startsWith("![语音") }
+                return@flatMap views.mapIndexed { index, result ->
+                    UiMessage(
+                        role = UiMessage.Role.TOOL,
+                        text = result.content.take(2000),
+                        toolName = result.name.takeIf { it.isNotBlank() },
+                        toolArguments = result.arguments,
+                        callId = result.callId,
+                        step = result.step,
+                        isError = result.isError,
+                        at = stored.at.takeIf { it > 0 } ?: session.updatedAt,
+                    )
+                }
+            }
+            listOf(
+                UiMessage(
+                    role = when (stored.role) {
+                        "user" -> UiMessage.Role.USER
+                        "assistant" -> UiMessage.Role.ASSISTANT
+                        else -> UiMessage.Role.SYSTEM
+                    },
+                    text = stored.displayText ?: stored.parts.joinToString("") { it.text.orEmpty() }
+                        .ifBlank { stored.toolResults.joinToString("\n") { r -> r.content } },
+                    inputText = stored.inputText,
+                    conversationRefs = stored.conversationRefs,
+                    isError = stored.toolResults.any { it.isError },
+                    taskName = stored.taskName,
+                    tokens = stored.tokens,
+                    // 旧数据没有时间，用会话更新时间兑一个，避免时间分隔全部堆到开头
+                    at = stored.at.takeIf { it > 0 } ?: session.updatedAt,
+                    toolArguments = stored.toolArguments
+                        .ifBlank { stored.toolCalls.firstOrNull()?.arguments.orEmpty() },
+                    reasoning = stored.reasoning,
+                    reasoningMs = stored.reasoningMs,
+                    images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
+                    attachments = stored.attachments.map { ChatAttachment(name = it.name, path = it.path) },
+                    author = stored.author,
+                    quote = stored.quote,
+                ),
             )
         }
 
@@ -7525,8 +7561,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return done
             }
         }
-        // 包一层记忆：用户选「本会话允许」后，同名工具不再重复弹窗
-        val gate = SessionApprovalGate(uiGate)
+        // 包一层记忆：用户选「本会话允许」后，当前对话里该授权不再重复弹窗
+        val approvalOwner = _state.value.currentSessionId ?: "conversation:$conversationVersion"
+        if (sessionAllowedOwner != approvalOwner) {
+            sessionAllowedTools.clear()
+            sessionAllowedOwner = approvalOwner
+        }
+        val gate = SessionApprovalGate(uiGate, sessionAllowedTools)
 
         // Bot 的采样参数覆盖模型默认值；没填的项保持原样
         val baseParams = ModelClientFactory.paramsFor(provider, model)
@@ -7636,6 +7677,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 text = step,
                                 toolName = event.call.name,
                                 toolArguments = event.call.arguments,
+                                callId = event.call.id,
                                 step = event.call.step,
                             )
                             it.copy(messages = messages)
@@ -7723,6 +7765,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             floatingApproval.dismiss()
             if (sameSession && !runQueue.hasReplacement(job)) {
+                runCatching { maybeAppendAutoVoiceBar() }
                 val lastAssistant = working.lastOrNull {
                     it is com.qiqi.agent.core.model.Message.Assistant
                 } as? com.qiqi.agent.core.model.Message.Assistant
@@ -7840,6 +7883,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+        }
+    }
+
+    /** 用户明确要听声音、但模型没调用 speak 时，自动把最终文字回复合成成语音条。 */
+    private suspend fun maybeAppendAutoVoiceBar() {
+        val snapshot = _state.value
+        val userText = snapshot.messages.lastOrNull { it.role == UiMessage.Role.USER }?.text.orEmpty()
+        if (!requestsVoiceReply(userText)) return
+        val index = snapshot.messages.indexOfLast { it.role == UiMessage.Role.ASSISTANT }
+        if (index < 0) return
+        val old = snapshot.messages[index]
+        if (old.text.isBlank()) return
+        if (AudioDetector.detect(old.text).any { it.isVoice }) return
+        val script = voiceScriptFromReply(old.text).take(1200)
+        if (script.isBlank()) return
+        val result = voiceSynth.synthesize(script, snapshot.voice)
+        val file = result.file
+        if (file == null) {
+            _state.update { it.copy(toast = "语音条生成失败：${result.error ?: "未知错误"}") }
+            return
+        }
+        val seconds = voiceSynth.durationSeconds(file).coerceAtLeast(1)
+        val markup = "![语音 ${seconds}s](${file.absolutePath})"
+        _state.update { state ->
+            val messages = state.messages.toMutableList()
+            val latest = messages.indexOfLast { it.role == UiMessage.Role.ASSISTANT }
+            if (latest < 0 || messages[latest].text != old.text) return@update state
+            messages[latest] = messages[latest].copy(text = old.text + "\n\n" + markup)
+            state.copy(messages = messages)
         }
     }
 
@@ -8018,8 +8090,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // 系统提示词每轮重建，不落盘：存下来重开会话会变成一条消息。
         val stored = history.filterNot { it is Message.System }.map { it.toStored() }
         val ui = _state.value.messages
-        val merged = stored.mapIndexed { index, message ->
-            val view = ui.getOrNull(index) ?: return@mapIndexed message
+        val toolViews = ui.filter { it.role == UiMessage.Role.TOOL && it.callId != null }
+            .associateBy { it.callId }
+        val textViews = ui.filterNot { it.role == UiMessage.Role.TOOL }
+        var textCursor = 0
+        val merged = stored.map { message ->
+            if (message.role == "tool") {
+                return@map message.copy(
+                    toolResults = message.toolResults.map { result ->
+                        val view = toolViews[result.callId] ?: return@map result
+                        result.copy(
+                            name = view.toolName ?: result.name,
+                            arguments = view.toolArguments,
+                            step = view.step,
+                        )
+                    },
+                )
+            }
+            val view = textViews.getOrNull(textCursor++) ?: return@map message
             message.copy(
                 tokens = view.tokens,
                 at = view.at,
@@ -8027,8 +8115,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reasoning = view.reasoning,
                 reasoningMs = view.reasoningMs,
                 quote = view.quote,
-                displayText = view.text.takeIf {
-                    view.conversationRefs.isNotEmpty() || view.attachments.isNotEmpty()
+                displayText = when {
+                    view.role == UiMessage.Role.USER &&
+                        (view.attachments.isNotEmpty() || view.conversationRefs.isNotEmpty()) -> view.text
+                    view.role == UiMessage.Role.ASSISTANT && view.text.isNotBlank() -> view.text
+                    else -> message.displayText
                 },
                 inputText = view.inputText,
                 conversationRefs = view.conversationRefs,

@@ -39,6 +39,10 @@ data class StoredToolResult(
     val callId: String,
     val content: String,
     val isError: Boolean = false,
+    /** 工具名与参数只用于界面展示，重开会话后仍能正确分组。 */
+    val name: String = "",
+    val arguments: String = "",
+    val step: String = "",
 )
 
 @Serializable

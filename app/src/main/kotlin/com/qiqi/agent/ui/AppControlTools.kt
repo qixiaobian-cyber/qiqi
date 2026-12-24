@@ -17,6 +17,13 @@ import com.qiqi.agent.data.BotStore
 import com.qiqi.agent.data.GeneralSettings
 import com.qiqi.agent.data.GeneralStore
 import com.qiqi.agent.data.Group
+import com.qiqi.agent.data.AccentPalette
+import com.qiqi.agent.data.AppearanceSettings
+import com.qiqi.agent.data.AppearanceStore
+import com.qiqi.agent.data.ChatLayout
+import com.qiqi.agent.data.MessageStyle
+import com.qiqi.agent.data.ThemeMode
+import com.qiqi.agent.data.WidgetStyle
 import com.qiqi.agent.data.GroupStore
 import com.qiqi.agent.data.PetFaceMode
 import com.qiqi.agent.data.ProviderStore
@@ -28,7 +35,16 @@ import com.qiqi.agent.provider.ModelModality
 import com.qiqi.agent.provider.ModelProfile
 import com.qiqi.agent.provider.ProviderCatalogState
 import com.qiqi.agent.provider.ProviderProtocol
+import com.qiqi.agent.browser.SearchApiProtocol
+import com.qiqi.agent.browser.SearchConfig
+import com.qiqi.agent.browser.SearchProviderProfile
+import com.qiqi.agent.browser.SearchStore
 import com.qiqi.agent.provider.ProviderProfile
+import com.qiqi.agent.skill.SkillStore
+import com.qiqi.agent.voice.SpeechEngine
+import com.qiqi.agent.voice.VoiceEngine
+import com.qiqi.agent.voice.VoiceSettings
+import com.qiqi.agent.voice.VoiceStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -63,25 +79,32 @@ class AppControlTools(
     private val groupStore: GroupStore,
     private val generalStore: GeneralStore,
     private val sessionStore: SessionStore,
+    private val appearanceStore: AppearanceStore,
+    private val searchStore: SearchStore,
+    private val voiceStore: VoiceStore,
+    private val skillStore: SkillStore,
     private val currentBotId: () -> String?,
     private val onChanged: suspend () -> Unit,
 ) {
     private val appContext = context.applicationContext
 
     fun registry(): ToolRegistry = ToolRegistry(
-        listOf(listSettings, updateGeneral, saveProvider, saveBot, saveGroup, setPet, setAppearance),
+        listOf(
+            listSettings, updateGeneral, saveProvider, saveBot, saveGroup, setPet, setAppearance,
+            updateAppearance, updateSearch, updateVoice, setSkill,
+        ),
     )
 
     private val listSettings = object : Tool {
         override val spec = ToolSpec(
             name = "app_list_settings",
-            description = "查看七七应用内当前设置：供应商与模型（不显示密钥）、Bot 列表及其模型/桌宠/形象模式、群聊列表、全局桌宠开关。修改前先查这个拿 id。",
+            description = "查看七七应用内当前设置：供应商与模型（不显示密钥）、Bot、群聊、桌宠、通用、搜索、语音与技能。修改前先查这个拿 id。",
             parameters = buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
                     putJsonObject("section") {
                         put("type", "string")
-                        put("description", "可选：all、providers、bots、groups、pet，默认 all")
+                        put("description", "可选：all、providers、bots、groups、pet、general、search、voice、skills，默认 all")
                     }
                 }
                 put("additionalProperties", false)
@@ -96,6 +119,8 @@ class AppControlTools(
             val bots = botStore.load()
             val groups = groupStore.load()
             val general = generalStore.load()
+            val search = searchStore.load()
+            val voice = voiceStore.load()
             val text = buildString {
                 if (section == "all" || section == "providers") {
                     appendLine("供应商（当前默认：${providers.selection.providerId ?: "无"} / ${providers.selection.model ?: "无"}）：")
@@ -139,6 +164,21 @@ class AppControlTools(
                             "context_guard=${general.contextGuard} dream_enabled=${general.dreamEnabled} " +
                             "life=${general.life} yandere=${general.yandere} desktop_pet=${general.desktopPet}",
                     )
+                }
+                if (section == "all" || section == "search") {
+                    appendLine("搜索：当前=${search.activeProviderId} 条数=${search.limit} 供应商=" +
+                        search.providers.joinToString("；") { "${it.name}(${it.protocol.id}, ${it.baseUrl})" })
+                }
+                if (section == "all" || section == "voice") {
+                    appendLine(
+                        "语音：朗读引擎=${voice.engine} 自动播报=${voice.autoSpeak} 语速=${voice.rate} " +
+                            "音调=${voice.pitch} 识别引擎=${voice.asrEngine} 当前语音服务=${voice.activeVoiceProvider.name}",
+                    )
+                }
+                if (section == "all" || section == "skills") {
+                    appendLine("技能：" + skillStore.list().joinToString("；") {
+                        "${it.name}(${if (it.enabled) "启用" else "停用"})"
+                    })
                 }
             }.trim()
             ToolResult("", text.ifBlank { "没有可用设置" })
@@ -587,6 +627,227 @@ class AppControlTools(
         }
     }
 
+    private val updateAppearance = object : Tool {
+        override val spec = ToolSpec(
+            name = "app_update_appearance",
+            description = "修改外观设置：主题（跟随系统/浅色/深色）、强调色、字号、消息样式、控件样式、头像布局、聊天背景亮度/模糊；可传背景图片路径替换背景或 clear_background=true 清空。",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    strProp("theme_mode", "system、light、dark 或对应中文")
+                    strProp("accent", "accent 名称或中文，例如 cobalt、暮樱")
+                    doubleProp("font_scale", "字号缩放 0.85-1.4")
+                    strProp("message_style", "plain（简约）或 bubble（气泡）")
+                    strProp("widget_style", "default 或 glass")
+                    strProp("chat_layout", "none、bot、user、both")
+                    doubleProp("background_dim", "背景遮罩 0-1")
+                    doubleProp("background_blur", "背景模糊 0-25")
+                    strProp("background_path", "工作区图片文件，用于替换聊天背景")
+                    boolProp("clear_background", "true 时清空聊天背景")
+                }
+                put("additionalProperties", false)
+            },
+            risk = ToolRisk.SENSITIVE_WRITE,
+        )
+
+        override suspend fun execute(arguments: String): ToolResult = runIo {
+            val args = parseArgs(arguments)
+            var next = appearanceStore.load()
+            args.str("theme_mode")?.let { raw ->
+                val mode = pickEnum(raw, ThemeMode.entries, { it.name.lowercase(Locale.ROOT) }, { it.label })
+                if (mode == null) return@runIo fail("不支持的 theme_mode：$raw")
+                next = next.copy(themeMode = mode)
+            }
+            args.str("accent")?.let { raw ->
+                val accent = pickEnum(raw, AccentPalette.entries, { it.name.lowercase(Locale.ROOT) }, { it.label })
+                if (accent == null) return@runIo fail("不支持的 accent：$raw")
+                next = next.copy(accent = accent)
+            }
+            args.double("font_scale")?.let { next = next.copy(fontScale = it.toFloat().coerceIn(AppearanceSettings.MIN_FONT_SCALE, AppearanceSettings.MAX_FONT_SCALE)) }
+            args.str("message_style")?.let { raw ->
+                val style = pickEnum(raw, MessageStyle.entries, { it.name.lowercase(Locale.ROOT) }, { it.label })
+                if (style == null) return@runIo fail("不支持的 message_style：$raw")
+                next = next.copy(messageStyle = style)
+            }
+            args.str("widget_style")?.let { raw ->
+                val widget = pickEnum(raw, WidgetStyle.entries, { it.name.lowercase(Locale.ROOT) }, { it.label })
+                if (widget == null) return@runIo fail("不支持的 widget_style：$raw")
+                next = next.copy(widgetStyle = widget)
+            }
+            args.str("chat_layout")?.let { raw ->
+                val layout = pickEnum(raw, ChatLayout.entries, { it.name.lowercase(Locale.ROOT) }, { it.label })
+                if (layout == null) return@runIo fail("不支持的 chat_layout：$raw")
+                next = next.copy(chatLayout = layout)
+            }
+            args.double("background_dim")?.let { next = next.copy(backgroundDim = it.toFloat().coerceIn(0f, 1f)) }
+            args.double("background_blur")?.let { next = next.copy(backgroundBlur = it.toFloat().coerceIn(0f, 25f)) }
+            if (args.bool("clear_background") == true) {
+                appearanceStore.backgroundDir().listFiles()?.forEach { it.delete() }
+                next = next.copy(backgroundImage = "", backgroundDim = 0f, backgroundBlur = 0f)
+            }
+            args.str("background_path")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                val source = resolveImageFile(raw) ?: return@runIo fail("找不到背景图片文件：$raw")
+                val target = saveJpeg(resolveImageFile(raw)!!, appearanceStore.backgroundDir(), "background.jpg", 2048)
+                    ?: return@runIo fail("背景图片解码失败")
+                next = next.copy(backgroundImage = target.absolutePath)
+            }
+            appearanceStore.save(next)
+            onChanged()
+            ToolResult("", "已更新外观设置：主题=${next.themeMode.label}，配色=${next.accent.label}，样式=${next.messageStyle.label}，背景=${if (next.backgroundImage.isEmpty()) "无" else "已设置"}")
+        }
+    }
+
+    private val updateSearch = object : Tool {
+        override val spec = ToolSpec(
+            name = "app_update_search",
+            description = "新增或修改搜索供应商与搜索配置。传 provider_id 更新，不传新建；支持协议 json、searxng、bing，可设置地址、Key、路径、请求方式、结果条数并设为当前。",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    strProp("provider_id", "已有供应商 id；新建不传")
+                    strProp("name", "搜索服务名称")
+                    strProp("protocol", "json、searxng、bing")
+                    strProp("base_url", "服务地址，JSON/SearXNG 必填")
+                    strProp("api_key", "API Key；更新时不传则保留")
+                    strProp("search_path", "搜索路径，默认 /v1/search，SearXNG 为 /search")
+                    strProp("method", "POST 或 GET")
+                    strProp("api_key_header", "Key 请求头，默认 X-API-Key")
+                    strProp("api_key_prefix", "Key 前缀，默认空或 Bearer")
+                    strProp("snippet_field", "摘要字段，默认 snippet")
+                    boolProp("set_active", "是否设为当前搜索服务")
+                    intProp("limit", "每次结果条数 1-10")
+                }
+                put("additionalProperties", false)
+            },
+            risk = ToolRisk.SENSITIVE_WRITE,
+        )
+
+        override suspend fun execute(arguments: String): ToolResult = runIo {
+            val args = parseArgs(arguments)
+            val state = searchStore.load()
+            val idArg = args.str("provider_id")?.trim()?.takeIf { it.isNotEmpty() }
+            val existing = idArg?.let { id -> state.providers.firstOrNull { it.id == id } }
+            val protocol = args.str("protocol")?.let { raw ->
+                pickEnum(raw, SearchApiProtocol.entries, { it.id }, { it.label })
+                    ?: return@runIo fail("不支持的搜索协议：$raw")
+            }
+            var profile = existing ?: SearchProviderProfile(
+                id = UUID.randomUUID().toString(),
+                name = args.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: "搜索服务",
+                protocol = protocol ?: SearchApiProtocol.JSON,
+            )
+            profile = if (protocol != null) profile.withProtocol(protocol) else profile
+            args.str("name")?.let { profile = profile.copy(name = it.trim().ifBlank { profile.name }) }
+            args.str("base_url")?.let { profile = profile.copy(baseUrl = it.trim()) }
+            args.str("api_key")?.let { profile = profile.copy(apiKey = it.trim()) }
+            args.str("search_path")?.let { profile = profile.copy(searchPath = it.trim().ifBlank { profile.searchPath }) }
+            args.str("method")?.let {
+                val method = it.trim().uppercase(Locale.ROOT)
+                if (method !in setOf("GET", "POST")) return@runIo fail("method 只能是 GET 或 POST")
+                profile = profile.copy(method = method)
+            }
+            args.str("api_key_header")?.let { profile = profile.copy(apiKeyHeader = it.trim()) }
+            args.str("api_key_prefix")?.let { profile = profile.copy(apiKeyPrefix = it.trim()) }
+            args.str("snippet_field")?.let { profile = profile.copy(snippetField = it.trim().ifBlank { profile.snippetField }) }
+            if (profile.protocol != SearchApiProtocol.BING_HTML && profile.baseUrl.isBlank()) {
+                return@runIo fail("${profile.protocol.label}需要 base_url")
+            }
+            val providers = state.providers.filterNot { it.id == profile.id } + profile
+            val limit = args.int("limit")?.coerceIn(1, 10)
+            val select = args.bool("set_active") ?: (existing == null)
+            val next = SearchConfig(
+                providers = providers,
+                activeProviderId = if (select) profile.id else state.activeProviderId,
+                limit = limit ?: state.limit,
+            )
+            searchStore.save(next)
+            onChanged()
+            ToolResult("", "已保存搜索配置，当前=${next.activeProvider.name}，条数=${next.limit}，供应商数=${providers.size}")
+        }
+    }
+
+    private val updateVoice = object : Tool {
+        override val spec = ToolSpec(
+            name = "app_update_voice",
+            description = "修改语音设置：朗读引擎（system/edge/openai）、自动播报、语速、音调、识别引擎（system/openai）与默认音色。不会输出或改变密钥。",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    strProp("engine", "朗读引擎：system、edge、openai")
+                    boolProp("auto_speak", "回复后是否自动朗读")
+                    doubleProp("rate", "语速 0.5-2.0")
+                    doubleProp("pitch", "音调 0.5-2.0")
+                    strProp("asr_engine", "识别引擎：system、openai")
+                    strProp("edge_voice", "Edge 音色 id，默认保留")
+                }
+                put("additionalProperties", false)
+            },
+            risk = ToolRisk.SENSITIVE_WRITE,
+        )
+
+        override suspend fun execute(arguments: String): ToolResult = runIo {
+            val args = parseArgs(arguments)
+            var next = voiceStore.load()
+            args.str("engine")?.let { raw ->
+                val engine = pickEnum(raw, VoiceEngine.entries, { it.name.lowercase(Locale.ROOT) }, { it.name.lowercase(Locale.ROOT) })
+                if (engine == null) return@runIo fail("不支持的 engine：$raw")
+                next = next.copy(engine = engine)
+            }
+            args.bool("auto_speak")?.let { next = next.copy(autoSpeak = it) }
+            args.double("rate")?.let { next = next.copy(rate = it.toFloat().coerceIn(VoiceSettings.MIN_RATE, VoiceSettings.MAX_RATE)) }
+            args.double("pitch")?.let { next = next.copy(pitch = it.toFloat().coerceIn(VoiceSettings.MIN_PITCH, VoiceSettings.MAX_PITCH)) }
+            args.str("asr_engine")?.let { raw ->
+                val asr = pickEnum(raw, SpeechEngine.entries, { it.name.lowercase(Locale.ROOT) }, { it.name.lowercase(Locale.ROOT) })
+                if (asr == null) return@runIo fail("不支持的 asr_engine：$raw")
+                next = next.copy(asrEngine = asr)
+            }
+            args.str("edge_voice")?.let { next = next.copy(edgeVoice = it.trim()) }
+            voiceStore.save(next)
+            onChanged()
+            ToolResult("", "已更新语音设置：引擎=${next.engine}，自动播报=${next.autoSpeak}，语速=${next.rate}，音调=${next.pitch}，识别=${next.asrEngine}")
+        }
+    }
+
+    private val setSkill = object : Tool {
+        override val spec = ToolSpec(
+            name = "app_set_skill",
+            description = "管理技能：按名称启用/停用，或用 content 和 content_name 直接安装一份 SKILL.md 文本。安装后会自动出现在系统提示的技能索引里。",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    strProp("name", "已有技能名称或 id")
+                    boolProp("enabled", "是否启用；没有 content 时必填")
+                    strProp("content_name", "新技能的 name（SKILL.md 里的 name）")
+                    strProp("content", "完整 SKILL.md 文本；提供时会直接安装")
+                }
+                put("additionalProperties", false)
+            },
+            risk = ToolRisk.SENSITIVE_WRITE,
+        )
+
+        override suspend fun execute(arguments: String): ToolResult = runIo {
+            val args = parseArgs(arguments)
+            val content = args.str("content")
+            val contentName = args.str("content_name")?.trim()?.takeIf { it.isNotEmpty() } ?: "技能"
+            if (content != null && content.trim().isNotEmpty()) {
+                val installed = skillStore.installText(content, contentName).getOrNull()
+                    ?: return@runIo fail("技能内容不是有效的 SKILL.md")
+                skillStore.setEnabled(installed, true)
+                onChanged()
+                return@runIo ToolResult("", "已安装技能「$contentName」，id=$installed")
+            }
+            val name = args.str("name")?.trim()?.takeIf { it.isNotEmpty() }
+            val enabled = args.bool("enabled") ?: return@runIo fail("需要 enabled=true/false")
+            val target = skillStore.list().firstOrNull {
+                it.id == name || it.name == name ||
+                    (name != null && it.name.contains(name, ignoreCase = true))
+            } ?: return@runIo fail("找不到技能：$name")
+            skillStore.setEnabled(target.id, enabled)
+            onChanged()
+            ToolResult("", "已把技能「${target.name}」设为${if (enabled) "启用" else "停用"}")
+        }
+    }
+
     private fun bumpFace(botId: String) {
         val bot = botStore.load().bots.firstOrNull { it.id == botId } ?: return
         botStore.upsert(bot.copy(faceUpdatedAt = System.currentTimeMillis()))
@@ -637,6 +898,23 @@ class AppControlTools(
             ?: bots.firstOrNull { it.name == key }
             ?: bots.filter { it.name.contains(key, ignoreCase = true) }.singleOrNull()
     }
+
+    fun <T> pickEnum(raw: String?, entries: List<T>, id: (T) -> String, label: (T) -> String): T? {
+        val key = raw?.trim().orEmpty()
+        if (key.isEmpty()) return null
+        return entries.firstOrNull {
+            key.equals(id(it), ignoreCase = true) || key == label(it)
+        }
+    }
+
+    private fun saveJpeg(source: File, targetDir: File, name: String, maxEdge: Int): File? =
+        runCatching {
+            val bitmap = decodeImage(source, maxEdge) ?: return@runCatching null
+            val target = File(targetDir, name)
+            FileOutputStream(target).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+            bitmap.recycle()
+            target
+        }.getOrNull()
 
     private fun newModelProfile(name: String, kind: ModelKind): ModelProfile {
         val capabilities = if (kind == ModelKind.CHAT) setOf(ModelCapability.TOOLS) else emptySet()
@@ -701,6 +979,10 @@ class AppControlTools(
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.intProp(name: String, description: String) {
         putJsonObject(name) { put("type", "integer"); put("description", description) }
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.doubleProp(name: String, description: String) {
+        putJsonObject(name) { put("type", "number"); put("description", description) }
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.arrayProp(name: String, description: String) {

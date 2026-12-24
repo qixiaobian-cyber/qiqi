@@ -24,8 +24,8 @@ class SandboxTool(private val runner: SandboxRunner) : Tool {
 
     override val spec = ToolSpec(
         name = "sandbox_run",
-        description = "在 Alpine Linux 沙箱里执行 shell 命令。沙箱有独立的文件系统，可以装包（apk add）、" +
-            "跑脚本，不影响手机本身。/root 目录对应应用的工作区，文件两边都能看到。",
+        description = "在 Alpine Linux 沙箱里执行 shell 命令。沙箱有独立的根文件系统，可以跑 Python/shell 脚本。" +
+            "/root 是沙箱自己的工作目录；应用的 workspace 挂载在 /workspace，两边文件互通（产物写到 /workspace/attachments 即聊天附件）。",
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -41,7 +41,7 @@ class SandboxTool(private val runner: SandboxRunner) : Tool {
             put("required", buildJsonArray { add(JsonPrimitive("command")) })
             put("additionalProperties", false)
         },
-        risk = ToolRisk.IRREVERSIBLE,
+        risk = ToolRisk.SENSITIVE_WRITE,
     )
 
     override suspend fun execute(arguments: String): ToolResult {

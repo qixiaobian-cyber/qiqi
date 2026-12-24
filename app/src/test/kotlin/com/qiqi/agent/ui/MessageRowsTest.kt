@@ -23,7 +23,7 @@ class MessageRowsTest {
     )
 
     @Test
-    fun `边做边说：消息按时间线交错`() {
+    fun `同轮过程排在回答正文之前`() {
         val rows = buildRows(
             listOf(
                 message(UiMessage.Role.USER, "查一下", at = 1000, id = "u1"),
@@ -35,8 +35,8 @@ class MessageRowsTest {
         assertEquals(
             listOf(
                 UiMessage.Role.USER,
-                UiMessage.Role.ASSISTANT,
                 UiMessage.Role.TOOL,
+                UiMessage.Role.ASSISTANT,
                 UiMessage.Role.ASSISTANT,
             ),
             rows.map { it.message.role },

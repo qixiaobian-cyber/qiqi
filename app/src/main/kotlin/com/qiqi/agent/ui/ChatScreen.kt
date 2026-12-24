@@ -2817,11 +2817,27 @@ internal fun buildRows(messages: List<UiMessage>): List<MessageRow> {
         index++
     }
 
-    // 消息本身按模型事件顺序分段写入：旁白、工具调用、后续旁白自然交错。
+    // 同一轮里把思考与工具行紧贴轮头，再排回答正文：
+    // 「进行中 / 已完成」下面就是过程，过程不会跑到消息气泡下面去。
+    val ordered = mutableListOf<MessageRow>()
+    var segment = 0
+    while (segment < rows.size) {
+        val key = rows[segment].turnKey
+        var next = segment
+        while (next < rows.size && rows[next].turnKey == key) next++
+        val block = rows.subList(segment, next)
+        val users = block.filter { it.message.role == UiMessage.Role.USER }
+        val rest = block.filter { it.message.role != UiMessage.Role.USER }
+        ordered += users
+        ordered += rest.filter { it.isProcess }
+        ordered += rest.filterNot { it.isProcess }
+        segment = next
+    }
+
     val stepsByTurn = mutableMapOf<String, Int>()
-    rows.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
-    return rows.mapIndexed { i, row ->
-        val previous = rows.getOrNull(i - 1)?.message
+    ordered.forEach { row -> stepsByTurn[row.turnKey] = (stepsByTurn[row.turnKey] ?: 0) + row.groupedTools.size }
+    return ordered.mapIndexed { i, row ->
+        val previous = ordered.getOrNull(i - 1)?.message
         row.copy(
             showAvatar = previous?.role != row.message.role,
             turnSteps = stepsByTurn[row.turnKey] ?: 0,

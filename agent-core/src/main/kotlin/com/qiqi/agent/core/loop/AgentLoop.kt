@@ -330,12 +330,20 @@ class AgentLoop(
         emit(LoopEvent.ToolStarted(call))
 
         if (tool.spec.risk != ToolRisk.READ_ONLY) {
-            val assessment = assessor.assess(call, tool.spec.risk)
+            val assessed = assessor.assess(call, tool.spec.risk)
             val effectiveRisk = if (tainted && tool.spec.risk >= ToolRisk.SENSITIVE_WRITE) {
                 ToolRisk.IRREVERSIBLE
             } else {
-                assessment.risk
+                assessed.risk
             }
+            // 会话已读过敏感信息时，写操作不能沿用之前的会话级放行
+            val assessment = if (effectiveRisk != assessed.risk) {
+                assessed.copy(
+                    risk = effectiveRisk,
+                    memorizable = false,
+                    reason = assessed.reason ?: "本会话读取过敏感信息，写操作需逐次确认",
+                )
+            } else assessed
             emit(LoopEvent.ApprovalRequired(call, assessment))
             when (approval.request(call, effectiveRisk, assessment)) {
                 ApprovalDecision.ALLOW_ONCE, ApprovalDecision.ALLOW_SESSION -> Unit

@@ -12,22 +12,22 @@
   python3 music.py list
 """
 import argparse
+import http.cookiejar
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-# 沙箱内输出目录；可用环境变量 MUSIC_OUT 覆盖
-OUT_DIR = os.environ.get("MUSIC_OUT", "/root/out")
-# 沙箱 /root 对应的手机侧真实路径（拷附件时用）
-HOST_HOME = "/data/data/com.qiqi.agent/files/sandbox/home"
-HOST_ATTACH = "/data/data/com.qiqi.agent/files/workspace/attachments"
+# 沙箱内输出目录；应用把 /workspace 挂到手机侧工作区，产物直接成为聊天附件
+OUT_DIR = os.environ.get("MUSIC_OUT", "/workspace/attachments")
+BILI_COOKIES = "/tmp/bili_ck.txt"
 
 
 def _ffmpeg_path():
@@ -45,29 +45,37 @@ def _ffmpeg_path():
         return None
 
 
-def _bili_cookie():
-    """访问首页拿 buvid 等 cookie——直连搜索接口会被 412/风控页拦。"""
-    jar = "/tmp/bili_ck.txt"
-    subprocess.run(["curl", "-s", "--max-time", "25", "-c", jar, "-A", UA,
-                    "https://www.bilibili.com/", "-o", "/dev/null"],
-                   timeout=60)
-    return jar
+def _fetch(url, timeout=30):
+    """用 Python 直接取网页，同时保存 B 站首页 Cookie。不依赖沙箱里的 curl。"""
+    jar = http.cookiejar.MozillaCookieJar(BILI_COOKIES)
+    try:
+        jar.load(ignore_discard=True, ignore_expires=True)
+    except Exception:
+        pass
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": UA, "Referer": "https://www.bilibili.com/"},
+    )
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read()
+        jar.save(ignore_discard=True, ignore_expires=True)
+        return body
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"B站请求失败：{error.reason}")
 
 
 def bili_search(keyword, limit=8):
     """调 B 站搜索接口，返回候选视频列表。
 
-    必须带首页 cookie：无 cookie 时接口返回 412 或 HTML 风控页。
+    先访问首页拿 buvid 等 cookie：直连搜索接口会被 412/风控页拦。
     """
+    _fetch("https://www.bilibili.com/", timeout=25)
     q = urllib.parse.quote(keyword)
     url = ("https://api.bilibili.com/x/web-interface/search/type"
            f"?search_type=video&keyword={q}&page=1")
-    jar = _bili_cookie()
-    subprocess.run(["curl", "-s", "--max-time", "30", "-b", jar,
-                    "-A", UA, "-e", "https://www.bilibili.com/",
-                    url, "-o", "/tmp/bili_search.json"], timeout=60)
-    with open("/tmp/bili_search.json", "rb") as f:
-        raw = f.read().decode("utf-8", "replace").strip()
+    raw = _fetch(url, timeout=30).decode("utf-8", "replace").strip()
     if not raw or raw.lstrip().startswith("<"):
         raise RuntimeError("B站返回了风控页面")
     data = json.loads(raw)
@@ -125,13 +133,6 @@ def probe(bvid, page=1):
     return {"title": title, "duration": dur}, None
 
 
-def _host_side(path):
-    """沙箱路径 -> 手机侧路径，便于直接拷进附件目录。"""
-    if path.startswith("/root/"):
-        return os.path.join(HOST_HOME, path[len("/root/"):])
-    return path
-
-
 def download(bvid, page=1, name=None, quality="3"):
     """下最佳音轨并转 mp3，返回 (路径, 标题, 时长秒, 错误)。"""
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -168,10 +169,16 @@ def download(bvid, page=1, name=None, quality="3"):
 def stop_all(sessions=("music", "bgma", "music1", "t1")):
     done = []
     for s in sessions:
-        rc, _ = run(["android-player", "stop", s], timeout=30)
+        try:
+            rc, _ = run(["android-player", "stop", s], timeout=30)
+        except FileNotFoundError:
+            break
         if rc == 0:
             done.append(s)
-    rc, out = run(["android-player", "list"], timeout=30)
+    try:
+        rc, out = run(["android-player", "list"], timeout=30)
+    except FileNotFoundError:
+        return done, ""
     return done, out.strip()
 
 
@@ -234,8 +241,7 @@ def main():
         print(f"标题: {title}")
         print(f"时长: {fmt_dur(dur)}   大小: {size:.1f} MB")
         print(f"路径: {path}")
-        print(f"手机侧: {_host_side(path)}")
-        print(f"拷附件: cp {_host_side(path)} {HOST_ATTACH}/")
+        print(f"已写入工作区: /workspace/attachments/{name}")
         print(f"![{title}](minis://attachments/{name})")
         return 0
 
