@@ -6,13 +6,13 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +46,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
@@ -74,6 +73,7 @@ import com.qiqi.agent.ui.theme.QiQiTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.hypot
 
 /** 桌宠面板里的一条消息（来自 Bot 的主对话）。 */
 data class PetMessage(
@@ -109,8 +109,13 @@ class PetOverlay(
     private var attached = false
     private var ballX = 0
     private var ballY = 0
-    private var pendingDragX = 0f
-    private var pendingDragY = 0f
+    private var targetBallX = 0f
+    private var targetBallY = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var downWindowX = 0
+    private var downWindowY = 0
+    private var draggingBall = false
     private var dragFramePosted = false
     private val dragFrameCallback = Choreographer.FrameCallback { applyPendingDrag() }
 
@@ -139,12 +144,7 @@ class PetOverlay(
                     }
                     val isExpanded = expanded.value
                     if (!isExpanded) {
-                        PetBall(
-                            bot = bot,
-                            onTap = { setExpanded(true) },
-                            onDrag = { dx, dy -> move(dx, dy) },
-                            onDragEnd = ::finishDrag,
-                        )
+                        PetBall(bot = bot)
                     } else {
                         PetPanel(
                             bot = bot,
@@ -171,6 +171,10 @@ class PetOverlay(
             } else {
                 false
             }
+        }
+        // 收起时由原生触摸事件拖动：rawX/rawY 不随悬浮窗移动而变化。
+        compose.setOnTouchListener { _, event ->
+            if (expanded.value) false else handleBallTouch(event)
         }
         view = compose
 
@@ -345,32 +349,60 @@ class PetOverlay(
         if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
     }
 
-    private fun move(dx: Float, dy: Float) {
-        if (expanded.value) return
-        pendingDragX += dx
-        pendingDragY += dy
-        if (dragFramePosted) return
-        dragFramePosted = true
-        Choreographer.getInstance().postFrameCallback(dragFrameCallback)
+    private fun handleBallTouch(event: MotionEvent): Boolean {
+        val layout = params ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downRawX = event.rawX
+                downRawY = event.rawY
+                downWindowX = layout.x
+                downWindowY = layout.y
+                targetBallX = layout.x.toFloat()
+                targetBallY = layout.y.toFloat()
+                draggingBall = false
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val distance = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                if (!draggingBall && distance > ViewConfiguration.get(context).scaledTouchSlop) {
+                    draggingBall = true
+                }
+                if (draggingBall) {
+                    targetBallX = downWindowX + event.rawX - downRawX
+                    targetBallY = downWindowY + event.rawY - downRawY
+                    if (!dragFramePosted) {
+                        dragFramePosted = true
+                        Choreographer.getInstance().postFrameCallback(dragFrameCallback)
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (draggingBall) finishDrag() else setExpanded(true)
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (draggingBall) finishDrag()
+            }
+        }
+        return true
     }
 
-    /** 把一批触摸事件合并到下一次屏幕刷新，避免高频事件阻塞主线程。 */
+    /** 每帧最多移动一次；目标坐标始终相对按下时的窗口位置计算。 */
     private fun applyPendingDrag() {
         dragFramePosted = false
         if (expanded.value) return
         val layout = params ?: return
         val current = view ?: return
-        val dx = pendingDragX.toInt()
-        val dy = pendingDragY.toInt()
-        pendingDragX -= dx
-        pendingDragY -= dy
-        if (dx == 0 && dy == 0) return
         val (width, height) = screenSize()
         val size = (48 * context.resources.displayMetrics.density).toInt()
-        layout.x = (layout.x + dx).coerceIn(0, (width - size).coerceAtLeast(0))
-        layout.y = (layout.y + dy).coerceIn(0, (height - size).coerceAtLeast(0))
-        ballX = layout.x
-        ballY = layout.y
+        val nextX = targetBallX.toInt().coerceIn(0, (width - size).coerceAtLeast(0))
+        val nextY = targetBallY.toInt().coerceIn(0, (height - size).coerceAtLeast(0))
+        if (nextX == layout.x && nextY == layout.y) return
+        layout.x = nextX
+        layout.y = nextY
+        ballX = nextX
+        ballY = nextY
         if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
     }
 
@@ -379,9 +411,8 @@ class PetOverlay(
             Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
         }
         applyPendingDrag()
-        pendingDragX = 0f
-        pendingDragY = 0f
         params?.let(::saveBallPosition)
+        draggingBall = false
     }
 
     private fun saveBallPosition(layout: WindowManager.LayoutParams) {
@@ -413,8 +444,9 @@ class PetOverlay(
     fun dismiss(): Boolean {
         Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
         dragFramePosted = false
-        pendingDragX = 0f
-        pendingDragY = 0f
+        draggingBall = false
+        targetBallX = 0f
+        targetBallY = 0f
         val current = view
         if (current != null) {
             try {
@@ -466,44 +498,9 @@ private fun PetFace(bot: Bot, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun PetBall(
-    bot: Bot,
-    onTap: () -> Unit,
-    onDrag: (Float, Float) -> Unit,
-    onDragEnd: () -> Unit,
-) {
+private fun PetBall(bot: Bot) {
     Box(
-        modifier = Modifier
-            .size(48.dp)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var previous = down.position
-                    var dragged = false
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            val current = change.position
-                            val delta = current - previous
-                            previous = current
-                            if (!dragged && (current - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                dragged = true
-                            }
-                            if (dragged && change.pressed) {
-                                onDrag(delta.x, delta.y)
-                                change.consume()
-                            }
-                            if (!change.pressed) {
-                                if (!dragged) onTap()
-                                break
-                            }
-                        }
-                    } finally {
-                        if (dragged) onDragEnd()
-                    }
-                }
-            },
+        modifier = Modifier.size(48.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
