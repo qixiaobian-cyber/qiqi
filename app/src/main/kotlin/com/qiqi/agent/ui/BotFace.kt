@@ -26,13 +26,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +50,8 @@ import com.qiqi.agent.data.Bot
 import com.qiqi.agent.data.BotFiles
 import com.qiqi.agent.data.BotMood
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 形象的当前状态。
@@ -56,6 +60,8 @@ import java.io.File
  * 搞定 / 出问题来自这一轮的结果，其余时候是待命。
  */
 enum class FaceMood { IDLE, WORKING, WAITING, HAPPY, ERROR }
+
+private data class FaceFrame(val image: ImageBitmap?, val clip: String?, val clipStamp: Long)
 
 internal fun FaceMood.toBotMood(): BotMood = when (this) {
     FaceMood.IDLE -> BotMood.IDLE
@@ -78,83 +84,50 @@ fun BotFace(
     mood: FaceMood,
     size: Dp,
     modifier: Modifier = Modifier,
+    animateIdle: Boolean = true,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
 
-    // 文件时间进 key：换图时路径不变，不带时间会一直显示旧图
-    val stamps = remember(bot.id, bot.faceUpdatedAt, bot.avatarImage) {
-        BotMood.entries.associateWith { m ->
-            BotFiles.moodImage(context, bot.id, m).let { f ->
-                if (f.exists()) f.lastModified() else 0L
+    val pixels = with(density) { size.roundToPx() }.coerceAtLeast(1)
+    val avatarPath = bot.avatarImage
+    val avatarStamp = avatarPath?.let { File(it).lastModified() } ?: 0L
+    val frame by key(context, bot.id, bot.faceUpdatedAt, avatarPath, avatarStamp) {
+        produceState<FaceFrame?>(null, mood, pixels) {
+            value = withContext(Dispatchers.IO) {
+                val current = mood.toBotMood()
+                val clip = sequenceOf(
+                    BotFiles.ownClip(context, bot.id),
+                    BotFiles.moodClip(context, bot.id, current),
+                ).firstOrNull { it.isFile && it.length() > 0L }
+                val image = sequenceOf(
+                    BotFiles.moodImage(context, bot.id, current).path,
+                    BotFiles.moodPoster(context, bot.id, current).path,
+                    BotFiles.ownClipPoster(context, bot.id).path,
+                    avatarPath,
+                ).filterNotNull().firstNotNullOfOrNull { loadAvatarBitmap(it, pixels, trim = true) }
+                FaceFrame(image, clip?.path, clip?.lastModified() ?: 0L)
             }
         }
     }
-    val bitmaps = remember(bot.id, stamps) {
-        BotMood.entries.associateWith { m ->
-            val file = BotFiles.moodImage(context, bot.id, m)
-            runCatching {
-                android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
-    val clips = remember(bot.id, stamps) {
-        BotMood.entries.associateWith { m ->
-            BotFiles.moodClip(context, bot.id, m).takeIf { it.exists() && it.length() > 0 }
-        }
-    }
-    val moodPosters = remember(bot.id, stamps) {
-        BotMood.entries.associateWith { m ->
-            val file = BotFiles.moodPoster(context, bot.id, m)
-            if (!file.exists()) null
-            else runCatching {
-                android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
-    val ownClip = remember(bot.id, stamps) {
-        BotFiles.ownClip(context, bot.id).takeIf { it.exists() && it.length() > 0 }
-    }
-    // 只选了自选视频、没画过形象时，用它自己的首帧当静态图
-    val ownPoster = remember(bot.id, stamps) {
-        val file = BotFiles.ownClipPoster(context, bot.id)
-        if (!file.exists()) null
-        else runCatching {
-            android.graphics.BitmapFactory.decodeFile(file.path)?.let(FaceCrop::trim)?.asImageBitmap()
-        }.getOrNull()
-    }
-    val avatarImage = remember(bot.avatarImage) {
-        bot.avatarImage?.let { path ->
-            runCatching {
-                android.graphics.BitmapFactory.decodeFile(path)?.let(FaceCrop::trim)?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
 
-    val motion = rememberInfiniteTransition(label = "faceMotion")
-    // 待命慢呼吸；干活中快一倍，并轻微上下浮动
-    val breath by motion.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(
-                durationMillis = if (mood == FaceMood.WORKING) 700 else 2600,
-                easing = FastOutSlowInEasing,
-            ),
-            RepeatMode.Reverse,
-        ),
-        label = "breath",
-    )
-    // 等你回复时轻轻歪头
-    val tilt by motion.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "tilt",
-    )
+    val cycle = if (mood == FaceMood.WORKING || mood == FaceMood.WAITING || (mood == FaceMood.IDLE && animateIdle)) {
+        key(mood) {
+            val waiting = mood == FaceMood.WAITING
+            val duration = when (mood) {
+                FaceMood.WORKING -> 700
+                FaceMood.WAITING -> 1100
+                else -> 2600
+            }
+            rememberInfiniteTransition(label = "faceMotion").animateFloat(
+                initialValue = if (waiting) -1f else 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(duration, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "faceCycle",
+            )
+        }
+    } else null
+
     // 搞定弹一下、出问题抖一下，都只放一次
     val pop = remember { Animatable(1f) }
     val shake = remember { Animatable(0f) }
@@ -188,30 +161,28 @@ fun BotFace(
         }
     }
 
-    val scale = when (mood) {
-        FaceMood.WORKING -> 1f + 0.045f * breath
-        FaceMood.HAPPY -> pop.value
-        else -> 1f + 0.018f * breath
-    }
-    val bobPx = if (mood == FaceMood.WORKING) with(density) { (-2.5).dp.toPx() } * breath else 0f
-    val shakePx = with(density) { 3.dp.toPx() } * shake.value
-    val rotation = if (mood == FaceMood.WAITING) 4f * tilt else 0f
-
+    val bobPx = with(density) { (-2.5).dp.toPx() }
+    val shakePx = with(density) { 3.dp.toPx() }
     val shape = modifier
         .size(size)
         .graphicsLayer {
+            val progress = cycle?.value ?: 0f
+            val scale = when (mood) {
+                FaceMood.WORKING -> 1f + 0.045f * progress
+                FaceMood.HAPPY -> pop.value
+                FaceMood.IDLE -> 1f + 0.018f * progress
+                else -> 1f
+            }
             scaleX = scale
             scaleY = scale
-            translationY = bobPx
-            translationX = shakePx
-            rotationZ = rotation
+            translationY = if (mood == FaceMood.WORKING) bobPx * progress else 0f
+            translationX = if (mood == FaceMood.ERROR) shakePx * shake.value else 0f
+            rotationZ = if (mood == FaceMood.WAITING) 4f * progress else 0f
         }
         .clip(CircleShape)
 
     Box(shape) {
-        Crossfade(targetState = mood, animationSpec = tween(260), label = "faceMood") { current ->
-            val currentMood = current.toBotMood()
-            val still = bitmaps[currentMood] ?: moodPosters[currentMood] ?: ownPoster ?: avatarImage
+        Crossfade(targetState = frame?.image, animationSpec = tween(150), label = "faceImage") { still ->
             if (still != null) {
                 Image(
                     bitmap = still,
@@ -221,29 +192,19 @@ fun BotFace(
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .size(size)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.size(size).background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(bot.avatar, fontSize = (size.value * 0.5f).sp)
                 }
             }
-            // 某个状态自己的视频：自选视频在时不用它，避免两层视频叠在一起
-            val moodClip = clips[currentMood]
-            if (ownClip == null && moodClip != null) {
-                androidx.compose.runtime.key(moodClip.path, moodClip.lastModified()) {
-                    LoopingClip(clipKey = "${moodClip.path}:${moodClip.lastModified()}", size = size) { player ->
-                        player.setDataSource(moodClip.path)
-                    }
-                }
-            }
         }
-        // 自选视频一条对所有状态生效，放在状态淡入淡出外面，切状态时不断流
-        if (ownClip != null) {
-            androidx.compose.runtime.key(ownClip.path, ownClip.lastModified()) {
-                LoopingClip(clipKey = "${ownClip.path}:${ownClip.lastModified()}", size = size) { player ->
-                    player.setDataSource(ownClip.path)
+        val current = frame
+        val clip = current?.clip
+        if (current != null && clip != null) {
+            key(clip, current.clipStamp) {
+                LoopingClip(clipKey = "$clip:${current.clipStamp}", size = size) { player ->
+                    player.setDataSource(clip)
                 }
             }
         }

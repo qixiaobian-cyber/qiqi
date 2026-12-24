@@ -1,7 +1,6 @@
 package com.qiqi.agent.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -43,7 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,7 +79,7 @@ fun SessionDrawer(
     var renameTarget by remember { mutableStateOf<StoredSession?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    val grouped = remember(state.botSessions) {
+    val grouped = remember(state.sessions, state.activeBotId, state.activeGroupId) {
         state.botSessions
             .groupBy { it.group() }
             .toList()
@@ -99,27 +99,24 @@ fun SessionDrawer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 10.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box {
-                ProfileAvatar(state.profile, 64.dp)
-            }
-
-            Spacer(Modifier.width(16.dp))
+            ProfileAvatar(state.profile, 52.dp)
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = state.appName,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = state.profile.displaySignature,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -129,7 +126,7 @@ fun SessionDrawer(
             Spacer(Modifier.width(8.dp))
 
             Box(
-                modifier = Modifier.size(34.dp).plainClick(onSearch),
+                modifier = Modifier.size(48.dp).clip(CircleShape).plainClick(onSearch),
                 contentAlignment = Alignment.Center,
             ) {
                 QiIcon(QiIcon.Search, size = 20.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -152,7 +149,7 @@ fun SessionDrawer(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 24.dp, bottom = 10.dp),
+                        modifier = Modifier.padding(start = 12.dp, top = 20.dp, bottom = 8.dp),
                     )
                 }
                 items(sessions, key = { it.id }) { session ->
@@ -194,7 +191,7 @@ fun SessionDrawer(
                 modifier = Modifier.size(48.dp).plainClick(onSettings),
                 contentAlignment = Alignment.Center,
             ) {
-                ProfileAvatar(state.profile, 52.dp)
+                ProfileAvatar(state.profile, 44.dp)
             }
 
             Spacer(Modifier.weight(1f))
@@ -304,14 +301,15 @@ private fun EntryRow(icon: QiIcon, label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .plainClick(onClick)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
+        Box(modifier = Modifier.width(32.dp), contentAlignment = Alignment.CenterStart) {
             QiIcon(icon, size = 19.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(label, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -325,63 +323,44 @@ private fun SessionRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = tween(100),
-        label = "sessionPressScale",
-    )
+    val ink = MaterialTheme.colorScheme.onSurface
     val containerColor by animateColorAsState(
-        targetValue = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.background,
-        animationSpec = tween(180),
+        targetValue = ink.copy(alpha = when {
+            pressed -> 0.13f
+            isCurrent -> 0.07f
+            else -> 0f
+        }),
+        animationSpec = tween(if (pressed) 90 else 160),
         label = "sessionSelectionColor",
     )
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(AppRadius.Medium),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .padding(vertical = 1.dp)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(AppRadius.Small))
+            .drawBehind { drawRect(containerColor) }
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,
-            ),
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .background(
-                        if (isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.background,
-                        CircleShape,
-                    ),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = session.title,
-                fontSize = 15.sp,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (session.unread) {
-                Spacer(Modifier.width(12.dp))
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(MaterialTheme.colorScheme.onSurface, CircleShape),
-                )
-            }
+        Text(
+            text = session.title,
+            fontSize = 15.sp,
+            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (session.unread) {
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.size(8.dp).background(ink, CircleShape))
         }
     }
 }

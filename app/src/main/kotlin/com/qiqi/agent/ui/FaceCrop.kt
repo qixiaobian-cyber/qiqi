@@ -1,8 +1,18 @@
 package com.qiqi.agent.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 形象图在小尺寸头像里的显示处理。
@@ -101,3 +111,43 @@ internal fun loadTrimmedFace(path: String): ImageBitmap? =
         val raw = android.graphics.BitmapFactory.decodeFile(path) ?: return null
         FaceCrop.trim(raw).asImageBitmap()
     }.getOrNull()
+
+private data class AvatarBitmapKey(val path: String, val stamp: Long, val pixels: Int, val trim: Boolean)
+
+private val avatarBitmaps by lazy {
+    object : LruCache<AvatarBitmapKey, ImageBitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: AvatarBitmapKey, value: ImageBitmap): Int = value.width * value.height * 4
+    }
+}
+
+@Composable
+internal fun rememberAvatarBitmap(path: String?, size: Dp): ImageBitmap? {
+    if (path == null) return null
+    val pixels = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(1)
+    val stamp = File(path).lastModified()
+    return key(path, stamp, pixels) {
+        produceState<ImageBitmap?>(null) {
+            value = withContext(Dispatchers.IO) { loadAvatarBitmap(path, pixels, stamp = stamp) }
+        }.value
+    }
+}
+
+internal fun loadAvatarBitmap(
+    path: String,
+    pixels: Int,
+    trim: Boolean = false,
+    stamp: Long = File(path).lastModified(),
+): ImageBitmap? {
+    if (stamp == 0L && !File(path).isFile) return null
+    val key = AvatarBitmapKey(path, stamp, pixels, trim)
+    avatarBitmaps[key]?.let { return it }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val edge = maxOf(minOf(bounds.outWidth, bounds.outHeight), maxOf(bounds.outWidth, bounds.outHeight) / 4)
+    var sample = 1
+    while (edge / sample / 2 >= pixels) sample *= 2
+    val raw = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    val bitmap = if (trim) FaceCrop.trim(raw) else raw
+    return bitmap.asImageBitmap().also { avatarBitmaps.put(key, it) }
+}

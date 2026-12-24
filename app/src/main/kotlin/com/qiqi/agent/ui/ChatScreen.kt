@@ -1,11 +1,8 @@
 package com.qiqi.agent.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.AnimatedVisibility
@@ -46,7 +43,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +86,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -130,7 +128,6 @@ import com.qiqi.agent.ui.theme.userBubbleColor
 import com.qiqi.agent.ui.theme.LocalAppearance
 import com.qiqi.agent.ui.theme.ScrimNone
 import com.qiqi.agent.ui.theme.cardBorderStroke
-import com.qiqi.agent.ui.theme.controlSurface
 import com.qiqi.agent.ui.theme.glassPane
 import com.qiqi.agent.ui.theme.solidPanel
 import com.qiqi.agent.ui.ProfileAvatar
@@ -171,10 +168,6 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
             if (state.voiceCallActive) viewModel.stopVoiceCall() else viewModel.stopVoiceInput()
         }
     }
-
-    // SaveableStateProvider 对同一 key 第二次进入会抛 IllegalArgumentException，改用外部 ScrollState 保住设置页位置。
-    // 必须放在下面三个全屏浮层的 early return 之前：从供应商编辑页 pop 回来时这里不重建，位置才不丢。
-    val settingsScroll = screenScroll("ChatScreen.kt:0")
 
     // 首次启动的账号页：优先级最高，跳过或登录后不再出现
     if (state.showWelcome) {
@@ -261,19 +254,28 @@ fun ChatApp(viewModel: ChatViewModel, pendingOAuth: Pair<String, String>? = null
         return
     }
 
-    AnimatedContent(
-        targetState = screen,
-        transitionSpec = {
-            (fadeIn(tween(160)) +
-                slideInHorizontally(initialOffsetX = { it / 24 }, animationSpec = tween(220, easing = FastOutSlowInEasing)))
-                .togetherWith(
-                    fadeOut(tween(110)) +
-                        slideOutHorizontally(targetOffsetX = { -it / 30 }, animationSpec = tween(160, easing = FastOutSlowInEasing)),
-                ).using(null)
-        },
-        label = "pageTransition",
-    ) { targetScreen ->
-        PageContent(targetScreen, state, viewModel, settingsScroll)
+    val depth = state.stack.size
+    var previousRoute by remember { mutableStateOf(screen to depth) }
+    val pageOffset = remember(screen) {
+        Animatable(when {
+            screen == previousRoute.first -> 0f
+            depth < previousRoute.second -> -1f
+            else -> 1f
+        })
+    }
+    SideEffect { previousRoute = screen to depth }
+    LaunchedEffect(pageOffset) {
+        if (pageOffset.value != 0f) {
+            pageOffset.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+        }
+    }
+    val travel = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        key(screen) {
+            Box(Modifier.fillMaxSize().offset { IntOffset((pageOffset.value * travel).roundToInt(), 0) }) {
+                PageContent(screen, state, viewModel)
+            }
+        }
     }
 
     // 身份编辑框放在页面之上：抽屉和设置页都从这里弹，不用各写一份
@@ -294,7 +296,6 @@ private fun PageContent(
     screen: Screen,
     state: ChatUiState,
     viewModel: ChatViewModel,
-    settingsScroll: ScrollState,
 ) {
     when (screen) {
         Screen.Chat -> ChatScreen(viewModel, state)
@@ -335,7 +336,6 @@ private fun PageContent(
 
         Screen.Settings -> SettingsScreen(
             state = state,
-            scrollState = settingsScroll,
             onBack = viewModel::back,
             onProviders = viewModel::openProviders,
             onBots = viewModel::openBots,
@@ -1220,6 +1220,10 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     // 「+」菜单提在页面层：面板要和聊天内容共享 HazeState 才能做出背景模糊
     var composerMenuOpen by remember { mutableStateOf(false) }
     val hazeState = remember { dev.chrisbanes.haze.HazeState() }
+    val overlayBlur = composerMenuOpen || (LocalAppearance.current.glass &&
+        (state.sessionMenuOpen || (state.contextSheetOpen && state.contextUsage != null)))
+    val background = MaterialTheme.colorScheme.background
+    val chatCanvas = if (background.luminance() >= 0.5f) Color(0xFFF9F9F9) else background
 
     // 抽屉里没有任何输入框，打开时（含手势滑开）先把焦点与键盘收起。
     // 盯 targetValue 而不是 currentValue：等动画结束再收，键盘会先跟着滑一帧。
@@ -1266,7 +1270,7 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(chatCanvas)
             .statusBarsPadding()
             .imePadding(),
     ) {
@@ -1276,7 +1280,11 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
         var topBarHeight by remember { androidx.compose.runtime.mutableStateOf(0.dp) }
         var bottomHeight by remember { androidx.compose.runtime.mutableStateOf(0.dp) }
 
-        Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
+        Box(
+            modifier = Modifier.fillMaxSize().then(
+                if (overlayBlur) Modifier.hazeSource(hazeState) else Modifier,
+            ),
+        ) {
             ChatBackground(state.appearance)
 
             if (state.restoringSession && state.messages.isEmpty()) {
@@ -1347,7 +1355,6 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
             Column {
                 ChatTopBar(
                     state = state,
-                    hazeState = hazeState,
                     onMenu = {
                         dismissKeyboard()
                         scope.launch { drawerState.open() }
@@ -1408,7 +1415,6 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
 
             Composer(
                 state = state,
-                hazeState = hazeState,
                 onMenuOpenChange = { composerMenuOpen = it },
                 onChange = viewModel::updateInput,
                 onSend = viewModel::send,
@@ -1432,8 +1438,8 @@ private fun ChatScreen(viewModel: ChatViewModel, state: ChatUiState) {
         ComposerMenuOverlay(
             hazeState = hazeState,
             expanded = composerMenuOpen,
-            apps = state.mcpServers.filter { it.enabled },
-            skills = state.skills.filter { it.enabled },
+            apps = if (composerMenuOpen) remember(state.mcpServers) { state.mcpServers.filter { it.enabled } } else emptyList(),
+            skills = if (composerMenuOpen) remember(state.skills) { state.skills.filter { it.enabled } } else emptyList(),
             onPick = { action ->
                 composerMenuOpen = false
                 when (action) {
@@ -1670,7 +1676,6 @@ private fun SelectionModeBar(onDone: () -> Unit) {
 @Composable
 private fun ChatTopBar(
     state: ChatUiState,
-    hazeState: dev.chrisbanes.haze.HazeState,
     onMenu: () -> Unit,
     onBot: () -> Unit,
     onProfile: () -> Unit,
@@ -1684,7 +1689,7 @@ private fun ChatTopBar(
     ) {
         Box(
             modifier = Modifier.size(48.dp)
-                .controlSurface(corner = 24.dp, hazeState = hazeState)
+                .chatTopControl(corner = 24.dp)
                 .rowPress(onMenu),
             contentAlignment = Alignment.Center,
         ) {
@@ -1696,15 +1701,14 @@ private fun ChatTopBar(
         // 中间：上面头像（点头像进详情），下面名字胶囊（点名字切 Bot）
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val bot = state.activeBot
-            // 有动作时（干活、等待、刚完成）形象放大一档，情绪通过体型也看得见
-            val busyFace = state.faceMood == FaceMood.WORKING ||
-                state.faceMood == FaceMood.WAITING || state.faceMood == FaceMood.HAPPY
-            val faceBox = if (busyFace) 76.dp else 64.dp
-            val faceSize = if (busyFace) 70.dp else 58.dp
+            // 固定顶栏高度，避免情绪切换时重新推挤消息列表。
             Box(
                 modifier = Modifier
-                    .size(faceBox)
-                    .controlSurface(corner = 32.dp, hazeState = hazeState)
+                    .size(68.dp)
+                    .then(
+                        if (state.isGroupChat) Modifier.chatTopControl(corner = 34.dp)
+                        else Modifier.clip(CircleShape),
+                    )
                     .rowPress(onProfile),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1715,7 +1719,7 @@ private fun ChatTopBar(
                     }
                 } else if (bot != null) {
                     // 头像会跟着当前状态动：干活中点头、等你回复歪头、搞定弹一下
-                    BotFace(bot = bot, mood = state.faceMood, size = faceSize)
+                    BotFace(bot = bot, mood = state.faceMood, size = 56.dp, animateIdle = false)
                 } else {
                     DefaultBotAvatar()
                 }
@@ -1724,8 +1728,8 @@ private fun ChatTopBar(
             Row(
                 modifier = Modifier
                     .widthIn(max = 180.dp)
-                    .controlSurface(corner = 12.dp, hazeState = hazeState)
-                    .clickable(onClick = onBot)
+                    .chatTopControl(corner = 12.dp)
+                    .rowPress(onBot)
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1744,7 +1748,7 @@ private fun ChatTopBar(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .controlSurface(corner = 24.dp, hazeState = hazeState)
+                .chatTopControl(corner = 24.dp)
                 .rowPress(onMore),
             contentAlignment = Alignment.Center,
         ) {
@@ -1752,6 +1756,12 @@ private fun ChatTopBar(
         }
     }
 }
+
+@Composable
+private fun Modifier.chatTopControl(corner: androidx.compose.ui.unit.Dp): Modifier =
+    clip(RoundedCornerShape(corner)).background(
+        MaterialTheme.colorScheme.surface.copy(alpha = if (LocalAppearance.current.glass) 0.9f else 1f),
+    )
 
 /** 临时对话开着时的提示条。 */
 @Composable
@@ -2090,19 +2100,13 @@ private fun GroupSwitcherRow(
 @Composable
 private fun CircleButton(
     onClick: () -> Unit,
-    tonal: Boolean = false,
-    size: androidx.compose.ui.unit.Dp = 44.dp,
+    size: androidx.compose.ui.unit.Dp,
     content: @Composable () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(size)
-            .then(
-                if (tonal) Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                else Modifier.controlSurface(corner = size / 2, alpha = 0.72f, elevation = 6.dp)
-            )
+            .clip(CircleShape)
             .rowPress(onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -2479,13 +2483,10 @@ private fun MessageList(
     // isScrollInProgress 也放进快照：停下时 index/offset 不再变化，只看它两个永远收不到最后那一次。
     LaunchedEffect(listState) {
         snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress,
-            )
-        }.collect { (index, offset, scrolling) ->
-            if (!scrolling) onSaveScroll(index, offset)
+            if (listState.isScrollInProgress) null
+            else listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { position ->
+            position?.let { (index, offset) -> onSaveScroll(index, offset) }
         }
     }
 
@@ -2533,7 +2534,7 @@ private fun MessageList(
             top = topInset + 8.dp,
             bottom = bottomInset + 8.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
     ) {
         items(
             display,
@@ -2563,10 +2564,11 @@ private fun MessageList(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AppRadius.Medium))
-                    .background(
-                        if (message.id == highlightId) MaterialTheme.colorScheme.secondaryContainer
-                        else androidx.compose.ui.graphics.Color.Transparent,
+                    .then(
+                        if (message.id == highlightId) Modifier
+                            .clip(RoundedCornerShape(AppRadius.Medium))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                        else Modifier,
                     ),
             ) {
             MessageItem(
@@ -3277,7 +3279,7 @@ private fun AssistantText(
         // 长按哪一条气泡就在哪一条旁边弹菜单（BotHub 那样），复制、引用都只作用于这一条。
         var menuParagraph by remember(text) { mutableStateOf<String?>(null) }
         val content: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 paragraphs.forEach { paragraph ->
                     val rendered = remember(paragraph) { MarkdownText.render(paragraph) }
                     Box {
@@ -3293,10 +3295,10 @@ private fun AssistantText(
                         ) {
                             Text(
                                 text = rendered,
-                                fontSize = look.sp(16f),
-                                lineHeight = look.sp(24f),
+                                fontSize = look.sp(15f),
+                                lineHeight = look.sp(23f),
                                 color = color,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             )
                         }
                         if (menuParagraph == paragraph) {
@@ -3325,8 +3327,8 @@ private fun AssistantText(
             Box {
                 Text(
                     text = rendered,
-                    fontSize = look.sp(16f),
-                    lineHeight = look.sp(26f),
+                    fontSize = look.sp(15f),
+                    lineHeight = look.sp(24f),
                     color = color,
                     modifier = Modifier.combinedClickable(
                         onClick = {},
@@ -4634,7 +4636,6 @@ private fun MentionPicker(
 @Composable
 private fun Composer(
     state: ChatUiState,
-    hazeState: dev.chrisbanes.haze.HazeState,
     onMenuOpenChange: (Boolean) -> Unit,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
@@ -4735,7 +4736,7 @@ private fun Composer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .solidPanel(corner = AppRadius.XLarge, elevation = 6.dp)
+                .solidPanel(corner = AppRadius.XLarge, elevation = 2.dp)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
                 ComposerChips(

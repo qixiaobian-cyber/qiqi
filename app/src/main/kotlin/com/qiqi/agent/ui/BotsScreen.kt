@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -528,15 +527,7 @@ fun BotEditorScreen(
 /** Bot 头像：有图用图，没图用 emoji。 */
 @Composable
 fun BotAvatar(bot: Bot, size: androidx.compose.ui.unit.Dp) {
-    val path = bot.avatarImage
-    // 换图时路径不变，文件时间也得当缓存键，否则会一直显示旧图
-    val stamp = path?.let { java.io.File(it).lastModified() } ?: 0L
-    val bitmap = remember(path, stamp) {
-        if (path == null) return@remember null
-        runCatching {
-            android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap()
-        }.getOrNull()
-    }
+    val bitmap = rememberAvatarBitmap(bot.avatarImage, size)
     Box(
         modifier = Modifier
             .size(size)

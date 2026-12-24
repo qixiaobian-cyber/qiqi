@@ -101,7 +101,7 @@ object AppGlass {
 @Composable
 fun Modifier.solidPanel(
     corner: Dp = AppRadius.Large,
-    elevation: Dp = 6.dp,
+    elevation: Dp = 2.dp,
 ): Modifier {
     val shape = RoundedCornerShape(corner)
     val surface = MaterialTheme.colorScheme.surface
@@ -223,13 +223,8 @@ fun Modifier.liquidGlass(
 @Composable
 fun cardBorderStroke() = BorderStroke(1.dp, MaterialTheme.colorScheme.background)
 
-/** 用户气泡（右对齐）：右上角收窄，气泡朝向说话的人。 */
-val UserBubbleShape = RoundedCornerShape(
-    topStart = 20.dp,
-    topEnd = AppRadius.Tiny,
-    bottomStart = 20.dp,
-    bottomEnd = 20.dp,
-)
+/** 用户气泡（右对齐）。 */
+val UserBubbleShape = RoundedCornerShape(20.dp)
 
 /** 助手气泡：四角等圆，连续短句像独立聊天消息一样清晰分开。 */
 val AssistantBubbleShape = RoundedCornerShape(20.dp)
@@ -237,12 +232,12 @@ val AssistantBubbleShape = RoundedCornerShape(20.dp)
 /**
  * 气泡底色。
  *
- * 用户气泡用浅蓝；助手气泡用白色卡片压在浅灰背景上，形成清楚的逐条消息层次。
+ * 浅色主题下，用户气泡用淡蓝，助手气泡用柔灰。
  */
 @Composable
 fun userBubbleColor(): Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF2B3B52) else Color(0xFFDCE7F5)
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF2B3B52) else Color(0xFFE2EBF5)
 
 @Composable
 fun assistantBubbleColor(): Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF242424) else Color.White
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF242424) else Color(0xFFEFEFEF)
