@@ -23,23 +23,19 @@ class VoiceSynth(private val context: Context) {
     /**
      * 合成成 mp3。失败时 [Result.file] 为 null。
      *
-     * 只支持 Edge：系统 TTS 在 Android 上不提供「合成到文件」的公开接口，
-     * 强行用 synthesizeToFile 在多数机型上会写出空文件。
+     * 系统 TTS 在 Android 上不提供「合成到文件」的公开接口，强行调用会写出空文件；
+     * 因此系统语音模式下发语音条时回退到 Edge 合成 mp3，不改用户的朗读设置。
      */
     suspend fun synthesize(text: String, settings: VoiceSettings): Result = withContext(Dispatchers.IO) {
         val spoken = VoiceText.prepare(text)
         if (spoken.isBlank()) return@withContext Result(null, "文本为空")
 
-        if (settings.engine == VoiceEngine.SYSTEM) {
-            return@withContext Result(null, "系统语音引擎不能导出语音文件，请切换到 Edge 或 OpenAI 兼容引擎")
-        }
-
+        val engine = synthesisEngine(settings.engine)
         val dir = File(appContext.filesDir, "voice").apply { mkdirs() }
         val out = File(dir, "voice_${UUID.randomUUID()}.mp3")
 
         val ok = runCatching {
-            when (settings.engine) {
-                VoiceEngine.SYSTEM -> false
+            when (engine) {
                 VoiceEngine.EDGE -> EdgeSpeaker(appContext).synthesizeToFile(
                     text = spoken,
                     voice = settings.edgeVoice,
@@ -52,12 +48,13 @@ class VoiceSynth(private val context: Context) {
                     settings = settings,
                     target = out,
                 )
+                VoiceEngine.SYSTEM -> false
             }
         }.getOrElse { false }
 
         if (!ok || !out.isFile || out.length() == 0L) {
             out.delete()
-            val reason = if (settings.engine == VoiceEngine.OPENAI) openAiSpeaker.error else null
+            val reason = if (engine == VoiceEngine.OPENAI) openAiSpeaker.error else null
             return@withContext Result(null, reason ?: "语音合成失败，请检查网络和引擎设置")
         }
 
@@ -86,3 +83,7 @@ class VoiceSynth(private val context: Context) {
         }
     }.getOrDefault(0)
 }
+
+/** 语音条只能导出 mp3：用户选系统朗读时用 Edge 合成，不修改朗读偏好。 */
+internal fun synthesisEngine(engine: VoiceEngine): VoiceEngine =
+    if (engine == VoiceEngine.SYSTEM) VoiceEngine.EDGE else engine

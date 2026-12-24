@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -73,6 +74,7 @@ fun FileViewerScreen(
     viewer: FileViewerState,
     onSave: (String) -> Unit,
     onOpenExternal: () -> Unit,
+    onOpenZipEntry: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -257,6 +259,74 @@ fun FileViewerScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     TextButton(onClick = onOpenExternal) { Text("用其它应用打开") }
+                }
+            }
+
+            viewer.kind == FileViewerState.Kind.ZIP -> {
+                if (viewer.error != null) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            viewer.error,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = onOpenExternal) { Text("用其它应用打开") }
+                    }
+                } else if (viewer.zipEntries.isEmpty()) {
+                    Text(
+                        "这个压缩包里没有可预览的文件。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        itemsIndexed(viewer.zipEntries, key = { index, entry -> "$index:${entry.name}" }) { _, entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenZipEntry(entry.name) }
+                                    .padding(horizontal = 6.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(AppRadius.Small))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        extensionLabel(entry.name),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        entry.name,
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (entry.size > 0) "${entry.size / 1024} KB" else "大小未记录",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                QiIcon(QiIcon.ChevronRight, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
 

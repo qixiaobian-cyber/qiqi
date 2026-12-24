@@ -21,6 +21,12 @@ data class StoredPart(
 )
 
 @Serializable
+data class StoredAttachment(
+    val name: String,
+    val path: String,
+)
+
+@Serializable
 data class StoredToolCall(
     val id: String,
     val name: String,
@@ -61,6 +67,8 @@ data class StoredMessage(
     val displayText: String? = null,
     val inputText: String? = null,
     val conversationRefs: List<ConversationRef> = emptyList(),
+    /** 用户这条消息带的非图片附件，重开会话后仍能显示卡片并打开。 */
+    val attachments: List<StoredAttachment> = emptyList(),
 )
 
 @Serializable

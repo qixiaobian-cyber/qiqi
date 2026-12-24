@@ -42,6 +42,7 @@ import com.qiqi.agent.data.StatsCalculator
 import com.qiqi.agent.data.StoredSession
 import com.qiqi.agent.data.UsageStats
 import com.qiqi.agent.data.WorkspaceExport
+import com.qiqi.agent.data.ZipPreview
 import com.qiqi.agent.data.toDomain
 import com.qiqi.agent.data.toStored
 import com.qiqi.agent.data.ProviderStore
@@ -165,6 +166,8 @@ data class UiMessage(
     val quote: String? = null,
     val inputText: String? = null,
     val conversationRefs: List<ConversationRef> = emptyList(),
+    /** 用户这条消息携带的非图片附件（文件/音频），点击可打开或播放。 */
+    val attachments: List<ChatAttachment> = emptyList(),
 ) {
     /** 收起时显示的一行摘要：取参数里最有信息量的一个字段。 */
     val argumentSummary: String
@@ -276,8 +279,9 @@ data class FileViewerState(
     val text: String = "",
     val sizeBytes: Long = 0,
     val error: String? = null,
+    val zipEntries: List<com.qiqi.agent.data.ZipPreview.Entry> = emptyList(),
 ) {
-    enum class Kind { TEXT, HTML, IMAGE, BINARY }
+    enum class Kind { TEXT, HTML, IMAGE, BINARY, ZIP }
 
     /** 纯文本总是能改；HTML 在源码读出来之后也能改。图片与二进制不能。 */
     val editable: Boolean
@@ -285,6 +289,7 @@ data class FileViewerState(
 }
 
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+private val ZIP_EXTENSIONS = setOf("zip")
 private val HTML_EXTENSIONS = setOf("html", "htm")
 
 /** 文本预览上限 2MB。 */
@@ -908,6 +913,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val voiceCatalogClient = VoiceCatalogClient()
     private val speaker = Speaker(app)
     private val voiceSynth = VoiceSynth(app)
+    private val appControlTools by lazy {
+        AppControlTools(
+            context = getApplication(),
+            providerStore = providerStore,
+            botStore = botStore,
+            groupStore = groupStore,
+            generalStore = generalStore,
+            sessionStore = sessionStore,
+            currentBotId = { _state.value.activeBotId },
+            onChanged = { applyAppSettingsToolChanges() },
+        )
+    }
     private val edgeSpeaker = EdgeSpeaker(app)
     private val openAiSpeaker = com.qiqi.agent.voice.OpenAiSpeaker(app)
 
@@ -1089,6 +1106,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (on && bot != null) com.qiqi.agent.life.PetService.start(app, bot.id)
             else com.qiqi.agent.life.PetService.stop(app)
         }
+    }
+
+    /** 应用内管理工具改完存储后，把界面状态、主对话和桌宠服务一起对齐。 */
+    private suspend fun applyAppSettingsToolChanges() {
+        val providers = withContext(Dispatchers.IO) { providerStore.load() }
+        val botFile = withContext(Dispatchers.IO) { botStore.load() }
+        val groups = withContext(Dispatchers.IO) { groupStore.load() }
+        val general = withContext(Dispatchers.IO) { generalStore.load() }
+        withContext(Dispatchers.Main.immediate) {
+            _state.update {
+                it.copy(
+                    providers = providers,
+                    bots = botFile.bots,
+                    activeBotId = botFile.activeId ?: it.activeBotId,
+                    groups = groups,
+                    general = general,
+                )
+            }
+            syncPetService()
+        }
+        ensureMainSessions()
     }
 
     /** 后台期间桌宠可能往当前会话写了新消息：回到前台时同步过来（只在没在跑的时候）。 */
@@ -3002,78 +3040,130 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * 按扩展名分四类：图片直接画、HTML 用 WebView 渲染、纯文本按等宽字显示、其它当二进制。
      * 文本上限 2MB——再大就不是「阅读」而是搬砖了，直接提示换别的工具。
      */
+    private val fileViewerBackStack = ArrayDeque<FileViewerState>()
+
     fun openFileViewer(path: String) {
-        val file = File(path)
+        if (AudioDetector.isAudioPath(path)) {
+            openAudioPlayer(AudioClip(label = File(path).name, source = path))
+            return
+        }
         viewModelScope.launch {
-        val state = withContext(Dispatchers.IO) {
-            if (!file.isFile) {
-                return@withContext FileViewerState(
+            val state = withContext(Dispatchers.IO) { buildFileViewerState(path) }
+            fileViewerBackStack.clear()
+            _state.update { it.copy(fileViewer = state) }
+            push(Screen.FileViewer)
+        }
+    }
+
+    /** 从 ZIP 浏览列表点开一个条目：安全解到缓存目录后进阅读器/播放器。 */
+    fun openZipEntry(entryName: String) {
+        val viewer = _state.value.fileViewer ?: return
+        if (viewer.kind != FileViewerState.Kind.ZIP) return
+        viewModelScope.launch {
+            val extracted = withContext(Dispatchers.IO) {
+                val outDir = File(
+                    getApplication<android.app.Application>().cacheDir,
+                    "zip-preview/${viewer.path.hashCode()}/${entryName.hashCode()}",
+                )
+                ZipPreview.extractPreview(File(viewer.path), entryName, outDir)
+            }
+            val file = extracted.getOrElse { error ->
+                _state.update { it.copy(toast = "解压失败：${error.message ?: "未知错误"}") }
+                return@launch
+            }
+            if (AudioDetector.isAudioPath(file.absolutePath)) {
+                openAudioPlayer(AudioClip(label = file.name, source = file.absolutePath))
+                return@launch
+            }
+            val state = withContext(Dispatchers.IO) { buildFileViewerState(file.absolutePath) }
+            fileViewerBackStack.addLast(viewer)
+            _state.update { it.copy(fileViewer = state) }
+        }
+    }
+
+    private fun buildFileViewerState(path: String): FileViewerState {
+        val file = File(path)
+        if (!file.isFile) {
+            return FileViewerState(
+                path = path,
+                name = file.name,
+                kind = FileViewerState.Kind.BINARY,
+                error = "文件不存在或已被删除",
+            )
+        }
+        val name = file.name
+        val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+        val size = file.length()
+        return when {
+            ext in IMAGE_EXTENSIONS -> FileViewerState(
+                path = path,
+                name = name,
+                kind = FileViewerState.Kind.IMAGE,
+                sizeBytes = size,
+            )
+
+            ext in HTML_EXTENSIONS -> FileViewerState(
+                path = path,
+                name = name,
+                kind = FileViewerState.Kind.HTML,
+                // 源码也读出来，菜单里的「编辑」才能用；太大就不读，只渲染
+                text = if (size <= MAX_TEXT_PREVIEW) {
+                    runCatching { file.readText() }.getOrDefault("")
+                } else {
+                    ""
+                },
+                sizeBytes = size,
+            )
+
+            ext in ZIP_EXTENSIONS -> {
+                val listed = ZipPreview.list(file)
+                FileViewerState(
                     path = path,
-                    name = file.name,
-                    kind = FileViewerState.Kind.BINARY,
-                    error = "文件不存在或已被删除",
+                    name = name,
+                    kind = FileViewerState.Kind.ZIP,
+                    sizeBytes = size,
+                    zipEntries = listed.getOrDefault(emptyList()),
+                    error = listed.exceptionOrNull()?.let { "压缩包打不开：${it.message ?: "格式错误"}" },
                 )
             }
-            val name = file.name
-            val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.US)
-            val size = file.length()
-            when {
-                ext in IMAGE_EXTENSIONS -> FileViewerState(
-                    path = path,
-                    name = name,
-                    kind = FileViewerState.Kind.IMAGE,
-                    sizeBytes = size,
-                )
 
-                ext in HTML_EXTENSIONS -> FileViewerState(
-                    path = path,
-                    name = name,
-                    kind = FileViewerState.Kind.HTML,
-                    // 源码也读出来，菜单里的「编辑」才能用；太大就不读，只渲染
-                    text = if (size <= MAX_TEXT_PREVIEW) {
-                        runCatching { file.readText() }.getOrDefault("")
-                    } else {
-                        ""
-                    },
-                    sizeBytes = size,
-                )
+            size > MAX_TEXT_PREVIEW -> FileViewerState(
+                path = path,
+                name = name,
+                kind = FileViewerState.Kind.BINARY,
+                sizeBytes = size,
+                error = "文件太大（${formatSize(size)}），这里只预览 2MB 以内的文本。",
+            )
 
-                size > MAX_TEXT_PREVIEW -> FileViewerState(
-                    path = path,
-                    name = name,
-                    kind = FileViewerState.Kind.BINARY,
-                    sizeBytes = size,
-                    error = "文件太大（${formatSize(size)}），这里只预览 2MB 以内的文本。",
-                )
-
-                else -> {
-                    val bytes = runCatching { file.readBytes() }.getOrElse { error ->
-                        return@withContext FileViewerState(
-                            path = path,
-                            name = name,
-                            kind = FileViewerState.Kind.BINARY,
-                            sizeBytes = size,
-                            error = "读取失败：${error.message}",
-                        )
-                    }
-                    val binary = bytes.take(4096).any { it == 0.toByte() }
-                    FileViewerState(
+            else -> {
+                val bytes = runCatching { file.readBytes() }.getOrElse { error ->
+                    return FileViewerState(
                         path = path,
                         name = name,
-                        kind = if (binary) FileViewerState.Kind.BINARY else FileViewerState.Kind.TEXT,
-                        text = if (binary) "" else String(bytes, Charsets.UTF_8),
+                        kind = FileViewerState.Kind.BINARY,
                         sizeBytes = size,
-                        error = if (binary) "这是二进制文件（${formatSize(size)}），不能按文本显示。" else null,
+                        error = "读取失败：${error.message}",
                     )
                 }
+                val binary = bytes.take(4096).any { it == 0.toByte() }
+                FileViewerState(
+                    path = path,
+                    name = name,
+                    kind = if (binary) FileViewerState.Kind.BINARY else FileViewerState.Kind.TEXT,
+                    text = if (binary) "" else String(bytes, Charsets.UTF_8),
+                    sizeBytes = size,
+                    error = if (binary) "这是二进制文件（${formatSize(size)}），不能按文本显示。" else null,
+                )
             }
-        }
-        _state.update { it.copy(fileViewer = state) }
-        push(Screen.FileViewer)
         }
     }
 
     fun closeFileViewer() {
+        val previous = fileViewerBackStack.removeLastOrNull()
+        if (previous != null) {
+            _state.update { it.copy(fileViewer = previous) }
+            return
+        }
         popScreen { it.copy(fileViewer = null) }
     }
 
@@ -3143,6 +3233,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .mergeWith(WebSearchTools.registry { searchStore.load() })
             .mergeWith(SandboxTools.registry(sandboxRunner))
             .mergeWith(SpeakTool.registry(voiceSynth) { _state.value.voice })
+            .mergeWith(appControlTools.registry())
             .specs.size
 
     /** 打开关于与反馈。诊断信息现算，避免存一份会过期的副本。 */
@@ -5050,6 +5141,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reasoning = stored.reasoning,
                 reasoningMs = stored.reasoningMs,
                 images = stored.parts.filter { it.type == "image" }.mapNotNull { it.dataUrl },
+                attachments = stored.attachments.map { ChatAttachment(name = it.name, path = it.path) },
                 author = stored.author,
                 quote = stored.quote,
             )
@@ -7102,6 +7194,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .joinToString("\n") { "（附件：${it.name} → ${it.path}）" }
         val inputText = listOf(text, fileNote).filter { it.isNotEmpty() }.joinToString("\n\n")
         val body = ConversationReferences.displayText(inputText, refs)
+        val displayBody = ConversationReferences.displayText(text, refs)
+        val userAttachments = pending
+            .filterNot { it.isImage && it.dataUrl != null }
+            .map { ChatAttachment(name = it.name, path = it.path) }
         val quoteNote = quote?.let { "（引用${it.speaker}：${it.text.take(2000)}）" }
         val refsNote = ConversationReferences.context(refs)
         val modelBody = listOfNotNull(refsNote, quoteNote, body.ifEmpty { null })
@@ -7151,8 +7247,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         quotePickerOpen = false,
                         messages = it.messages + UiMessage(
                             role = UiMessage.Role.USER,
-                            text = body,
+                            text = displayBody,
                             images = images,
+                            attachments = userAttachments,
                             inputText = inputText.takeIf { refs.isNotEmpty() },
                             conversationRefs = refs,
                             quote = quote?.let { "${it.speaker}：${it.text}" }
@@ -7307,6 +7404,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .mergeWith(SandboxTools.registry(sandboxRunner))
             // 模型可以把一段话合成语音条发回来
             .mergeWith(SpeakTool.registry(voiceSynth) { _state.value.voice })
+        if (botOn(com.qiqi.agent.data.BotTools.APP_SETTINGS)) {
+            registry = registry.mergeWith(appControlTools.registry())
+        }
         if (bot?.useGlobalSkills != false) {
             registry = registry.mergeWith(SkillTools.registry(skillStore))
         }
@@ -7927,9 +8027,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 reasoning = view.reasoning,
                 reasoningMs = view.reasoningMs,
                 quote = view.quote,
-                displayText = view.text.takeIf { view.conversationRefs.isNotEmpty() },
+                displayText = view.text.takeIf {
+                    view.conversationRefs.isNotEmpty() || view.attachments.isNotEmpty()
+                },
                 inputText = view.inputText,
                 conversationRefs = view.conversationRefs,
+                attachments = view.attachments.map {
+                    com.qiqi.agent.data.StoredAttachment(name = it.name, path = it.path)
+                },
             )
         }
 

@@ -55,7 +55,7 @@ object AudioDetector {
         val consumed = mutableListOf<IntRange>()
 
         fun add(label: String, source: String, range: IntRange?) {
-            if (!isAudio(source)) return
+            if (!isAudioPath(source)) return
             val key = source.trim()
             if (!seen.add(key)) {
                 range?.let { consumed += it }
@@ -104,7 +104,7 @@ object AudioDetector {
         return quoted.removePrefix(">").trim().removeSurrounding("\"")
     }
 
-    private fun isAudio(source: String): Boolean {
+    fun isAudioPath(source: String): Boolean {
         val cleaned = source.substringBefore('?').substringBefore('#').lowercase()
         return AUDIO_EXT.any { cleaned.endsWith(".$it") }
     }
@@ -113,7 +113,7 @@ object AudioDetector {
     fun stripAudioMarkup(text: String): String {
         var result = text
         MD_LINK.findAll(text).forEach { match ->
-            if (isAudio(match.groupValues[2])) {
+            if (isAudioPath(match.groupValues[2])) {
                 result = result.replace(match.value, "")
             }
         }

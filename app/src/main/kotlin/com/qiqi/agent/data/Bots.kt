@@ -156,6 +156,7 @@ object BotTools {
     const val CALENDAR = "calendar"
     const val SCREEN_TIME = "screen_time"
     const val DEVICE = "device"
+    const val APP_SETTINGS = "app_settings"
 
     /** 旧版把文件与终端合在「工作区」一个开关里，历史对话另算一项。 */
     const val LEGACY_WORKSPACE = "workspace"
@@ -183,6 +184,7 @@ object BotTools {
         Entry(CALENDAR, "系统日历", "需先授予日历读写权限后才能启用", false),
         Entry(SCREEN_TIME, "屏幕使用时间", "需先授予使用情况访问权限后才能启用", false),
         Entry(DEVICE, "手机控制", "需先开启无障碍服务后才能启用", false),
+        Entry(APP_SETTINGS, "应用内设置", "允许在对话里修改供应商/模型、Bot、群聊、桌宠与形象", true),
     )
 
     fun defaultOn(id: String): Boolean = ALL.firstOrNull { it.id == id }?.defaultOn ?: true

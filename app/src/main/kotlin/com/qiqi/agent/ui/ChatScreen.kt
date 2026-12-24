@@ -714,6 +714,7 @@ private fun PageContent(
                     viewer = viewer,
                     onSave = viewModel::saveFileViewerText,
                     onOpenExternal = { viewModel.openFileExternally(viewer.path) },
+                    onOpenZipEntry = viewModel::openZipEntry,
                     onBack = viewModel::closeFileViewer,
                 )
             }
@@ -2955,6 +2956,18 @@ private fun MessageItem(
                                 if (index < message.images.lastIndex || message.text.isNotBlank()) {
                                     Spacer(Modifier.height(8.dp))
                                 }
+                            }
+                        }
+                        message.attachments.forEach { attachment ->
+                            if (AudioDetector.isAudioPath(attachment.path)) {
+                                AudioPlayerBar(
+                                    clip = AudioClip(label = attachment.name, source = attachment.path),
+                                    onOpen = { onOpenAudio(AudioClip(label = attachment.name, source = attachment.path)) },
+                                    onToggle = { onToggleAudio(AudioClip(label = attachment.name, source = attachment.path)) },
+                                    onSeek = onSeekAudio,
+                                )
+                            } else {
+                                AttachmentCard(attachment, onOpenFile)
                             }
                         }
                         // 引用块：左侧一条竖线，上面小字显示被引用的原文

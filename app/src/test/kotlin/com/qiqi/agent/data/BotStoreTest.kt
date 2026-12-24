@@ -125,14 +125,14 @@ class BotStoreTest {
         assertTrue(old.useGlobalMcp)
         assertTrue(old.useGlobalSkills)
         assertTrue(old.tools.isEmpty())
-        assertEquals(10, old.enabledToolCount)
+        assertEquals(11, old.enabledToolCount)
     }
 
     @Test
-    fun `默认开启十个工具，日历、屏幕使用时间与手机控制默认关`() {
+    fun `默认开启十一个工具，日历、屏幕使用时间与手机控制默认关`() {
         val fresh = bot("a")
-        assertEquals(13, BotTools.ALL.size)
-        assertEquals(10, fresh.enabledToolCount)
+        assertEquals(14, BotTools.ALL.size)
+        assertEquals(11, fresh.enabledToolCount)
         assertTrue(fresh.toolEnabled(BotTools.WEB_SEARCH))
         assertTrue(fresh.toolEnabled(BotTools.WEB_FETCH))
         assertTrue(fresh.toolEnabled(BotTools.READ_FILE))
@@ -143,6 +143,7 @@ class BotStoreTest {
         assertTrue(fresh.toolEnabled(BotTools.SHELL))
         assertTrue(fresh.toolEnabled(BotTools.BROWSER))
         assertTrue(fresh.toolEnabled(BotTools.SCHEDULE))
+        assertTrue(fresh.toolEnabled(BotTools.APP_SETTINGS))
         assertTrue(!fresh.toolEnabled(BotTools.CALENDAR))
         assertTrue(!fresh.toolEnabled(BotTools.SCREEN_TIME))
         assertTrue(!fresh.toolEnabled(BotTools.DEVICE))
@@ -152,7 +153,7 @@ class BotStoreTest {
     fun `显式关掉的工具优先于默认值`() {
         val bot = bot("a").copy(tools = mapOf(BotTools.WEB_SEARCH to false))
         assertTrue(!bot.toolEnabled(BotTools.WEB_SEARCH))
-        assertEquals(9, bot.enabledToolCount)
+        assertEquals(10, bot.enabledToolCount)
     }
 
     @Test
