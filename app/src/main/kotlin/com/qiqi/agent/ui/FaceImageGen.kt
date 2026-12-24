@@ -337,7 +337,7 @@ enum class FaceStyle(val id: String, val label: String, val phrase: String, val 
 }
 
 /**
- * 与 nanoMuse 一致：同一主体的四种配色/配饰变体，白底、全身、居中。
+ * 生成适合小尺寸头像显示的近景主体像；只有用户明确要求全身时才按全身构图。
  *
  * stylePhrase 为空表示不指定风格，由模型按描述自行判断；chibi=null 用中性措辞（自定义风格用）。
  */
@@ -347,25 +347,30 @@ fun faceCandidatePrompt(
     index: Int,
     chibi: Boolean? = true,
 ): String {
-    val variation = listOf(
-        "variation 1: the most typical, classic colouring",
-        "variation 2: a different breed or colour pattern, lighter tones",
-        "variation 3: a different breed or colour pattern, darker or warmer tones, a small accessory such as a scarf or glasses",
-        "variation 4: a playful take — unusual colouring or a tiny outfit, slight head tilt",
-    )[index % 4]
+    val variation = when (index % 4) {
+        0 -> "a calm, natural expression"
+        1 -> "a gentle, confident expression"
+        2 -> "a warm, slightly playful expression"
+        else -> "a thoughtful, relaxed expression"
+    }
     val subject = description.trim().trimEnd('.', '。', '!', '！', ',', '，')
     val stylePart = if (stylePhrase.isBlank()) "" else "$stylePhrase. "
-    val subjectLead = if (chibi == true) "A cute character based on: " else "A character based on: "
-    val proportion = when (chibi) {
-        true -> "big head and small body, "
-        false -> "lifelike proportions, "
-        null -> ""
+    val subjectLead = if (chibi == true) "A charming character avatar based on: " else "A faithful portrait avatar based on: "
+    val wantsFullBody = Regex("全身|从头到脚|full[- ]body|full[- ]length", RegexOption.IGNORE_CASE)
+        .containsMatchIn(description)
+    val framing = if (wantsFullBody) {
+        "Full-body portrait, head to toe visible, centered with a small margin; preserve the described proportions and outfit."
+    } else {
+        when (chibi) {
+            true -> "Close-up head-and-shoulders mascot portrait; make the head and face large, clear, and readable at small icon size."
+            false -> "Head-and-shoulders portrait with lifelike proportions; keep the face clearly visible and the primary focus."
+            null -> "Square profile-avatar portrait; choose a close-up or upper-body crop that best fits the described subject, with the face or defining feature clearly readable at small icon size."
+        }
     }
-    return "$subjectLead$subject. $stylePart" +
-        "Full body, standing, facing the viewer, centred, whole figure visible with margin on all sides, " +
-        proportion + "friendly expression, pure white background, soft ground shadow only. $variation. " +
-        "Square composition. No text, no watermark, no border, no props other than what is " +
-        "described, one character only."
+    return "$subjectLead$subject. $stylePart$framing $variation. " +
+        "Keep the described identity, hair, clothing, age, and details faithful; do not invent accessories, props, or outfit changes. " +
+        "Centered composition, simple clean background, softly lit, one subject only. " +
+        "No text, no watermark, no border."
 }
 
 /** 按 nanoMuse 规则锁住角色外观，只改变姿势和道具。 */

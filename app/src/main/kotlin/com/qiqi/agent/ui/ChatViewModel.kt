@@ -6238,6 +6238,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setBotPetFaceMode(id: String, mode: com.qiqi.agent.data.PetFaceMode) {
+        updateBot(id) { it.copy(petFaceMode = mode) }
+        if (_state.value.activeBotId == id && _state.value.general.desktopPet) {
+            runCatching { com.qiqi.agent.life.PetService.start(getApplication(), id) }
+        }
+    }
+
     fun setBotPet(id: String, enabled: Boolean) {
         updateBot(id) { it.copy(petEnabled = enabled) }
         if (!enabled) {

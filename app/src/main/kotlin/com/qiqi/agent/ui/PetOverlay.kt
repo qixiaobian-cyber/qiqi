@@ -4,14 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,8 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -71,6 +69,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.qiqi.agent.data.Bot
+import com.qiqi.agent.data.PetFaceMode
 import com.qiqi.agent.ui.theme.QiQiTheme
 import java.time.Instant
 import java.time.ZoneId
@@ -92,20 +91,28 @@ data class PetMessage(
  */
 class PetOverlay(
     private val context: Context,
-    private val bot: Bot,
+    initialBot: Bot,
 ) {
 
+    private var bot by mutableStateOf(initialBot)
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private val messages = mutableStateListOf<PetMessage>()
     internal val expanded = mutableStateOf(false)
+    private var panelWidthDp by mutableStateOf(294f)
+    private var panelHeightDp by mutableStateOf(455f)
+    private var panelPortrait by mutableStateOf(true)
     private var view: ComposeView? = null
     private var owner: Owner? = null
     private var params: WindowManager.LayoutParams? = null
     private var attached = false
     private var ballX = 0
     private var ballY = 0
+    private var pendingDragX = 0f
+    private var pendingDragY = 0f
+    private var dragFramePosted = false
+    private val dragFrameCallback = Choreographer.FrameCallback { applyPendingDrag() }
 
     fun show(onSend: (String) -> Unit, onOpenApp: () -> Unit): Boolean {
         if (!canShow() || !dismiss()) return false
@@ -123,8 +130,12 @@ class PetOverlay(
                 QiQiTheme {
                     val config = LocalConfiguration.current
                     val portrait = config.screenHeightDp >= config.screenWidthDp
-                    LaunchedEffect(portrait) {
-                        if (expanded.value) applyLayout(portrait)
+                    LaunchedEffect(config.screenWidthDp, config.screenHeightDp) {
+                        if (expanded.value) {
+                            applyLayout(portrait)
+                        } else {
+                            keepBallOnScreen()
+                        }
                     }
                     val isExpanded = expanded.value
                     if (!isExpanded) {
@@ -132,12 +143,15 @@ class PetOverlay(
                             bot = bot,
                             onTap = { setExpanded(true) },
                             onDrag = { dx, dy -> move(dx, dy) },
+                            onDragEnd = ::finishDrag,
                         )
                     } else {
                         PetPanel(
                             bot = bot,
                             messages = messages,
-                            portrait = portrait,
+                            portrait = panelPortrait,
+                            panelWidthDp = panelWidthDp,
+                            panelHeightDp = panelHeightDp,
                             onSend = onSend,
                             onCollapse = { setExpanded(false) },
                             onOpenApp = onOpenApp,
@@ -177,11 +191,19 @@ class PetOverlay(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (metrics.first * 0.72f).toInt()
-            y = (metrics.second * 0.6f).toInt()
-            width = WindowManager.LayoutParams.WRAP_CONTENT
-            height = WindowManager.LayoutParams.WRAP_CONTENT
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            val density = context.resources.displayMetrics.density
+            val ballPx = (48f * density).toInt()
+            x = (metrics.first - ballPx - (4f * density).toInt()).coerceAtLeast(0)
+            y = (metrics.second - ballPx - (24f * density).toInt()).coerceAtLeast(0)
+            width = ballPx
+            height = ballPx
         }
+        val positionPrefs = context.getSharedPreferences("qiqi_pet_position", Context.MODE_PRIVATE)
+        val savedX = positionPrefs.getInt("${bot.id}_x", layout.x)
+        val savedY = positionPrefs.getInt("${bot.id}_y", layout.y)
+        layout.x = savedX.coerceIn(0, (metrics.first - (48f * context.resources.displayMetrics.density).toInt()).coerceAtLeast(0))
+        layout.y = savedY.coerceIn(0, (metrics.second - (48f * context.resources.displayMetrics.density).toInt()).coerceAtLeast(0))
         ballX = layout.x
         ballY = layout.y
 
@@ -207,6 +229,10 @@ class PetOverlay(
         }
     }
 
+    fun updateBot(updated: Bot) {
+        if (updated.id == bot.id) bot = updated
+    }
+
     fun setMessages(list: List<PetMessage>) {
         messages.clear()
         messages.addAll(list.takeLast(60))
@@ -227,68 +253,145 @@ class PetOverlay(
                 .onSuccess { attached = true }
                 .onFailure { android.util.Log.w("PetOverlay", "桌宠窗口挂回失败", it) }
         } else {
-            runCatching { windowManager.removeViewImmediate(current) }
-            attached = false
             if (expanded.value) {
                 expanded.value = false
-                layout.gravity = Gravity.TOP or Gravity.START
-                layout.x = ballX
-                layout.y = ballY
+                restoreBallLayout(update = false)
+                layout.flags = layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             }
+            runCatching { windowManager.removeViewImmediate(current) }
+                .onFailure { android.util.Log.w("PetOverlay", "桌宠窗口摘除失败", it) }
+            attached = current.isAttachedToWindow
         }
     }
 
     private fun setExpanded(open: Boolean) {
         if (expanded.value == open) return
         expanded.value = open
-        val metrics = screenSize()
-        val portrait = metrics.second >= metrics.first
-        applyLayout(portrait)
-        // 展开时窗口要能收键盘，收起后恢复不抢焦点
+        // 展开时窗口可收键盘；收起时必须还原球的位置与 WRAP_CONTENT 尺寸。
         val layout = params ?: return
         val current = view ?: return
-        val flags = if (open) {
+        layout.flags = if (open) {
             layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         } else {
             layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
-        layout.flags = flags
-        if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
+        if (open) {
+            val (w, h) = screenSize()
+            applyLayout(h >= w, update = false)
+        } else {
+            restoreBallLayout(update = false)
+        }
+        if (attached) {
+            runCatching { windowManager.updateViewLayout(current, layout) }
+                .onFailure {
+                    android.util.Log.e("PetOverlay", "桌宠窗口尺寸更新失败", it)
+                    expanded.value = false
+                    layout.flags = layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    restoreBallLayout(update = false)
+                    runCatching { windowManager.updateViewLayout(current, layout) }
+                }
+        }
     }
 
-    private fun applyLayout(portrait: Boolean) {
+    private fun applyLayout(portrait: Boolean, update: Boolean = true) {
         val layout = params ?: return
         val current = view ?: return
         val density = context.resources.displayMetrics.density
-        val (w, h) = screenSize()
-        val wDp = w / density
-        transform@ run {
-            // 与 BotHub 截图一致：竖屏面板贴右（右边距 4dp），顶部 107dp；
-            // 横屏面板在右侧，宽度 310dp，顶部 45dp。宽度上限 310dp，竖屏略窄。
-            val panelWidthDp = minOf(310f, wDp - 62f - 4f).coerceAtLeast(220f)
-            val topDp = if (portrait) 107f else 45f
-            layout.gravity = Gravity.TOP or Gravity.START
-            layout.x = ((wDp - panelWidthDp - 4f) * density).toInt()
-            layout.y = (topDp * density).toInt()
-        }
-        if (!portrait) {
-            // 横屏时高度受屏幕高度约束，底部留 20dp
-            layout.height = WindowManager.LayoutParams.WRAP_CONTENT
-        }
+        val (screenWidth, screenHeight) = screenSize()
+        val screenWidthDp = screenWidth / density
+        val screenHeightDp = screenHeight / density
+        val widthDp = minOf(if (portrait) 294f else 310f, (screenWidthDp - 8f).coerceAtLeast(180f))
+        val topDp = if (portrait) 107f else 45f
+        val heightDp = minOf(
+            if (portrait) 455f else 296f,
+            (screenHeightDp - topDp - 20f).coerceAtLeast(160f),
+        )
+        panelPortrait = portrait
+        panelWidthDp = widthDp
+        panelHeightDp = heightDp
+        val panelWidthPx = (widthDp * density).toInt()
+        val panelHeightPx = (heightDp * density).toInt()
+        layout.gravity = Gravity.TOP or Gravity.START
+        layout.width = panelWidthPx
+        layout.height = panelHeightPx
+        layout.x = (screenWidth - panelWidthPx - (4f * density).toInt()).coerceAtLeast(0)
+        layout.y = (topDp * density).toInt()
+        if (update && attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun restoreBallLayout(update: Boolean = true) {
+        val layout = params ?: return
+        val current = view ?: return
+        layout.gravity = Gravity.TOP or Gravity.START
+        val ballSize = (48f * context.resources.displayMetrics.density).toInt()
+        layout.width = ballSize
+        layout.height = ballSize
+        layout.x = ballX
+        layout.y = ballY
+        if (update && attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun keepBallOnScreen() {
+        val layout = params ?: return
+        val current = view ?: return
+        val (width, height) = screenSize()
+        val size = (48 * context.resources.displayMetrics.density).toInt()
+        val nextX = layout.x.coerceIn(0, (width - size).coerceAtLeast(0))
+        val nextY = layout.y.coerceIn(0, (height - size).coerceAtLeast(0))
+        if (nextX == layout.x && nextY == layout.y) return
+        layout.x = nextX
+        layout.y = nextY
+        saveBallPosition(layout)
         if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
     }
 
     private fun move(dx: Float, dy: Float) {
         if (expanded.value) return
+        pendingDragX += dx
+        pendingDragY += dy
+        if (dragFramePosted) return
+        dragFramePosted = true
+        Choreographer.getInstance().postFrameCallback(dragFrameCallback)
+    }
+
+    /** 把一批触摸事件合并到下一次屏幕刷新，避免高频事件阻塞主线程。 */
+    private fun applyPendingDrag() {
+        dragFramePosted = false
+        if (expanded.value) return
         val layout = params ?: return
         val current = view ?: return
-        val (w, h) = screenSize()
-        val size = (50 * context.resources.displayMetrics.density).toInt()
-        layout.x = (layout.x + dx.toInt()).coerceIn(0, (w - size).coerceAtLeast(0))
-        layout.y = (layout.y + dy.toInt()).coerceIn(0, (h - size).coerceAtLeast(0))
+        val dx = pendingDragX.toInt()
+        val dy = pendingDragY.toInt()
+        pendingDragX -= dx
+        pendingDragY -= dy
+        if (dx == 0 && dy == 0) return
+        val (width, height) = screenSize()
+        val size = (48 * context.resources.displayMetrics.density).toInt()
+        layout.x = (layout.x + dx).coerceIn(0, (width - size).coerceAtLeast(0))
+        layout.y = (layout.y + dy).coerceIn(0, (height - size).coerceAtLeast(0))
         ballX = layout.x
         ballY = layout.y
         if (attached) runCatching { windowManager.updateViewLayout(current, layout) }
+    }
+
+    private fun finishDrag() {
+        if (dragFramePosted) {
+            Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
+        }
+        applyPendingDrag()
+        pendingDragX = 0f
+        pendingDragY = 0f
+        params?.let(::saveBallPosition)
+    }
+
+    private fun saveBallPosition(layout: WindowManager.LayoutParams) {
+        ballX = layout.x
+        ballY = layout.y
+        context.getSharedPreferences("qiqi_pet_position", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("${bot.id}_x", ballX)
+            .putInt("${bot.id}_y", ballY)
+            .apply()
     }
 
     private fun screenSize(): Pair<Int, Int> {
@@ -308,6 +411,10 @@ class PetOverlay(
         }
 
     fun dismiss(): Boolean {
+        Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
+        dragFramePosted = false
+        pendingDragX = 0f
+        pendingDragY = 0f
         val current = view
         if (current != null) {
             try {
@@ -350,22 +457,52 @@ class PetOverlay(
 /** 收起时的桌宠小球：白底圆形 + Bot 形象，直径 48dp（与 BotHub 一致，略小于原来）。 */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
+private fun PetFace(bot: Bot, size: androidx.compose.ui.unit.Dp) {
+    if (bot.petFaceMode == PetFaceMode.AVATAR) {
+        BotAvatar(bot = bot, size = size)
+    } else {
+        BotFace(bot = bot, mood = FaceMood.IDLE, size = size)
+    }
+}
+
+@Composable
 private fun PetBall(
     bot: Bot,
     onTap: () -> Unit,
     onDrag: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(48.dp)
             .pointerInput(Unit) {
-                detectDragGestures { change, drag ->
-                    change.consume()
-                    onDrag(drag.x, drag.y)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var previous = down.position
+                    var dragged = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val current = change.position
+                            val delta = current - previous
+                            previous = current
+                            if (!dragged && (current - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                dragged = true
+                            }
+                            if (dragged && change.pressed) {
+                                onDrag(delta.x, delta.y)
+                                change.consume()
+                            }
+                            if (!change.pressed) {
+                                if (!dragged) onTap()
+                                break
+                            }
+                        }
+                    } finally {
+                        if (dragged) onDragEnd()
+                    }
                 }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTap() })
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -376,7 +513,7 @@ private fun PetBall(
             modifier = Modifier.size(48.dp),
         ) {
             Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
-                BotFace(bot = bot, mood = FaceMood.IDLE, size = 42.dp)
+                PetFace(bot = bot, size = 42.dp)
             }
         }
     }
@@ -391,32 +528,29 @@ private fun PetPanel(
     bot: Bot,
     messages: List<PetMessage>,
     portrait: Boolean,
+    panelWidthDp: Float,
+    panelHeightDp: Float,
     onSend: (String) -> Unit,
     onCollapse: () -> Unit,
     onOpenApp: () -> Unit,
 ) {
-    val config = LocalConfiguration.current
-    val wDp = config.screenWidthDp.toFloat()
-    val hDp = config.screenHeightDp.toFloat()
-    val panelWidth = minOf(310f, wDp - 62f - 4f).coerceAtLeast(220f).dp
-    val topDp = if (portrait) 107f else 45f
-    val maxHeight = (hDp - topDp - 20f).coerceAtLeast(160f).dp
+    val panelWidth = panelWidthDp.dp
+    val panelHeight = panelHeightDp.dp
 
     var draft by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex * 2 + 1)
     }
 
     Surface(
         color = Color(0xFFF9F9F9),
         shape = RoundedCornerShape(28.dp),
         shadowElevation = 12.dp,
-        modifier = Modifier.width(panelWidth).heightIn(max = maxHeight),
+        modifier = Modifier.width(panelWidth).height(panelHeight),
     ) {
         Column {
             // 顶栏
@@ -428,7 +562,7 @@ private fun PetPanel(
             ) {
                 Surface(color = Color.White, shape = CircleShape, modifier = Modifier.size(46.dp)) {
                     Box(contentAlignment = Alignment.Center) {
-                        BotFace(bot = bot, mood = FaceMood.IDLE, size = 46.dp)
+                        PetFace(bot = bot, size = 46.dp)
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -467,7 +601,7 @@ private fun PetPanel(
             // 消息列表（主对话）
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp,
@@ -521,7 +655,7 @@ private fun PetPanel(
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 15.sp, color = Color(0xFF141414)),
                             cursorBrush = SolidColor(Color(0xFF141414)),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Spacer(Modifier.width(6.dp))

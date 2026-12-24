@@ -45,8 +45,8 @@ object BotFaces {
         data class Rejected(val reason: ClipError) : ClipResult
     }
 
-    /** 存盘最长边：512 在 96dp 头像上足够清晰，单张也就几百 KB。 */
-    const val STORED_PX = 512
+    /** 1024px 源图可供候选图全屏放大查看，并保持形象页大图清晰。 */
+    const val STORED_PX = 1024
 
     private fun faceDir(context: Context, botId: String): File =
         File(BotFiles.dir(context, botId), "face").apply { mkdirs() }
@@ -167,7 +167,16 @@ object BotFaces {
         File(candidatesDir(context, botId), "$index.png")
 
     fun saveCandidate(context: Context, botId: String, index: Int, bitmap: Bitmap) {
-        write(candidateFile(context, botId, index), bitmap)
+        val target = candidateFile(context, botId, index)
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, target.name + ".tmp")
+        FileOutputStream(temp).use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        }
+        if (!temp.renameTo(target)) {
+            target.delete()
+            temp.renameTo(target)
+        }
     }
 
     fun loadCandidate(context: Context, botId: String, index: Int): ImageBitmap? =

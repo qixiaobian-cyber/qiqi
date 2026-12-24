@@ -2,8 +2,10 @@ package com.qiqi.agent.ui
 
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiqi.agent.data.Bot
 import com.qiqi.agent.data.GeneralSettings
+import com.qiqi.agent.data.PetFaceMode
 
 @Composable
 fun PetSettingsScreen(
@@ -28,6 +31,7 @@ fun PetSettingsScreen(
     settings: GeneralSettings,
     onGeneralChange: (GeneralSettings) -> Unit,
     onPetToggle: (String, Boolean) -> Unit,
+    onPetFaceMode: (String, PetFaceMode) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -107,13 +111,40 @@ fun PetSettingsScreen(
                 BotHubSectionTitle("角色桌宠", modifier = Modifier.padding(horizontal = 14.dp))
                 bots.forEachIndexed { index, bot ->
                     if (index > 0) BotHubDivider()
-                    BotHubSwitchRow(
-                        title = bot.name.ifBlank { "未命名 Bot" },
-                        subtitle = if (bot.petEnabled) "此 Bot 允许显示桌宠" else "此 Bot 不显示桌宠",
-                        checked = bot.petEnabled,
-                        onCheckedChange = { onPetToggle(bot.id, it) },
-                        icon = QiIcon.Robot,
-                    )
+                    Column {
+                        BotHubSwitchRow(
+                            title = bot.name.ifBlank { "未命名 Bot" },
+                            subtitle = if (bot.petEnabled) "此 Bot 允许显示桌宠" else "此 Bot 不显示桌宠",
+                            checked = bot.petEnabled,
+                            onCheckedChange = { onPetToggle(bot.id, it) },
+                            icon = QiIcon.Robot,
+                        )
+                        Row(
+                            modifier = Modifier.padding(start = 66.dp, end = 14.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(PetFaceMode.AVATAR, PetFaceMode.LOOK).forEach { mode ->
+                                val selected = bot.petFaceMode == mode
+                                androidx.compose.material3.Surface(
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.surface,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.surface
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    border = if (selected) null else com.qiqi.agent.ui.theme.cardBorderStroke(),
+                                    modifier = Modifier.clickable { onPetFaceMode(bot.id, mode) },
+                                ) {
+                                    Text(
+                                        if (mode == PetFaceMode.AVATAR) "Bot 头像" else "Bot 形象",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold
+                                        else androidx.compose.ui.text.font.FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

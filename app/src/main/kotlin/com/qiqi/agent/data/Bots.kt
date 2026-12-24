@@ -15,6 +15,12 @@ import java.time.format.DateTimeFormatter
  * 其余（设备说明、时间、技能、记忆）照旧追加。
  */
 @Serializable
+enum class PetFaceMode {
+    AVATAR,
+    LOOK,
+}
+
+@Serializable
 data class Bot(
     val id: String,
     val name: String = "",
@@ -64,6 +70,8 @@ data class Bot(
     val yandereEnabled: Boolean = false,
     /** 桌宠模式：聊天页悬浮球，主动消息走气泡而不是通知。 */
     val petEnabled: Boolean = false,
+    /** 桌宠显示 Bot 的头像，或使用形象页生成的动态形象。 */
+    val petFaceMode: PetFaceMode = PetFaceMode.LOOK,
     /** 只记用户改过的工具项；没记的按 [BotTools] 的默认值。 */
     val tools: Map<String, Boolean> = emptyMap(),
     val useGlobalMcp: Boolean = true,

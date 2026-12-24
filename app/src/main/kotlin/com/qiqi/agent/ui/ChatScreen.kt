@@ -546,6 +546,7 @@ private fun PageContent(
             settings = state.general,
             onGeneralChange = viewModel::updateGeneral,
             onPetToggle = viewModel::setBotPet,
+            onPetFaceMode = viewModel::setBotPetFaceMode,
             onBack = viewModel::back,
         )
 

@@ -145,6 +145,7 @@ class PetService : Service() {
 
         activeBot = bot
         botId = bot.id
+        created.updateBot(bot)
         created.setMessages(history)
         created.setBallVisible(!AppState.foreground)
         PetBubbleRelay.handler = { relayBotId, _, _ ->

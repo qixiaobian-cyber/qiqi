@@ -3,6 +3,8 @@ package com.qiqi.agent.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +48,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +154,8 @@ fun BotLookScreen(
     var shareOpen by remember { mutableStateOf(false) }
     var sharePaletteIndex by remember { mutableIntStateOf(0) }
     var sharePreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
+    var previewBotFace by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(shareOpen, sharePaletteIndex, bot.id, bot.faceUpdatedAt) {
@@ -212,7 +219,12 @@ fun BotLookScreen(
                     .padding(top = 6.dp, bottom = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                BotFace(bot = bot, mood = currentMood, size = 160.dp)
+                BotFace(
+                    bot = bot,
+                    mood = currentMood,
+                    size = 160.dp,
+                    modifier = Modifier.clickable { previewBotFace = true },
+                )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     bot.name.ifBlank { "这个 Bot" },
@@ -432,16 +444,22 @@ fun BotLookScreen(
                 // 四张候选图：画好一张出一张，点一下就用它当形象
                 if (slots.any { it !is FaceSlot.Empty }) {
                     Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        slots.forEachIndexed { index, slot ->
-                            FaceSlotTile(
-                                slot = slot,
-                                modifier = Modifier.weight(1f),
-                                onPick = { onAdopt(index) },
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        slots.chunked(2).forEachIndexed { rowIndex, rowSlots ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowSlots.forEachIndexed { columnIndex, slot ->
+                                    val index = rowIndex * 2 + columnIndex
+                                    FaceSlotTile(
+                                        slot = slot,
+                                        modifier = Modifier.weight(1f),
+                                        onPick = { previewIndex = index },
+                                    )
+                                }
+                                if (rowSlots.size == 1) Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -715,6 +733,107 @@ fun BotLookScreen(
             dismissButton = { TextButton(onClick = { shareOpen = false }) { Text("取消") } },
         )
     }
+
+    if (previewBotFace) {
+        val preview = remember(context, bot.id, bot.faceUpdatedAt, bot.avatarImage) {
+            com.qiqi.agent.data.BotFaces.loadMood(context, bot.id, com.qiqi.agent.data.BotMood.IDLE)
+                ?.asImageBitmap()
+                ?: bot.avatarImage?.let { path ->
+                    runCatching { android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+                }
+        }
+        if (preview != null) {
+            Dialog(
+                onDismissRequest = { previewBotFace = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    ZoomableFacePreview(preview)
+                    Surface(
+                        color = Color(0xFF303030),
+                        contentColor = Color.White,
+                        shape = CircleShape,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(18.dp).height(44.dp)
+                            .clickable { previewBotFace = false },
+                    ) {
+                        Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                            Text("关闭", fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    previewIndex?.let { index ->
+        val preview = remember(context, bot.id, index, bot.faceUpdatedAt) {
+            com.qiqi.agent.data.BotFaces.loadCandidate(context, bot.id, index)
+        }
+        if (preview != null) {
+            Dialog(
+                onDismissRequest = { previewIndex = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        ZoomableFacePreview(preview)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            color = Color(0xFF303030),
+                            contentColor = Color.White,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).height(48.dp)
+                                .clickable { previewIndex = null },
+                        ) { Box(contentAlignment = Alignment.Center) { Text("关闭", fontSize = 15.sp) } }
+                        Surface(
+                            color = Color.White,
+                            contentColor = Color(0xFF161616),
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).height(48.dp)
+                                .clickable { previewIndex = null; onAdopt(index) },
+                        ) { Box(contentAlignment = Alignment.Center) { Text("采用这张", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableFacePreview(bitmap: ImageBitmap) {
+    var scale by remember(bitmap) { mutableStateOf(1f) }
+    var offsetX by remember(bitmap) { mutableStateOf(0f) }
+    var offsetY by remember(bitmap) { mutableStateOf(0f) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 8f)
+        offsetX += pan.x
+        offsetY += pan.y
+        if (scale == 1f) {
+            offsetX = 0f
+            offsetY = 0f
+        }
+    }
+    Image(
+        bitmap = bitmap,
+        contentDescription = "放大查看形象候选图",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offsetX
+                translationY = offsetY
+            }
+            .transformable(transform),
+    )
 }
 
 @Composable
